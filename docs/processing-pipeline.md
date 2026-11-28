@@ -1,3 +1,8 @@
+---
+title: Processing pipeline - admission, renditions, Sharp and AVIF tunables, memory and limits
+description: How the media stream processes an image request synchronously, deduplicates and admits it, maps sizes to renditions, and bounds Sharp's memory and source sizes.
+---
+
 # Processing pipeline
 
 - **Pre-generation** (`docs/renditions.md`): the cron renders the renditions an upload is shown at (learned from the renditions the service makes: a Redis hash counting, per folder, the sources each was made for) before anyone asks, as background work: `runAsBackground` admits a pipeline only when no request holds or awaits a slot and otherwise throws `BackgroundYieldError` (a `ProcessingOverloadedError` that is neither a shed nor an error). Level-triggered over the read-only media volume and the store, so no queue and no event to lose. At most `CHECK_CONCURRENCY` (8) store checks are in flight; a check past its deadline leaves that upload to the next pass, and only an open breaker ends the pass (the one ERROR)

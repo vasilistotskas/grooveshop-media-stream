@@ -1,3 +1,8 @@
+---
+title: Caching - the memory and Redis tiers, the rendition store, and the per-tenant flush
+description: How the media stream keeps processed images in memory, Redis and the shared rendition store, the envelope and TTLs, and how a store's images are flushed from every tier and replica.
+---
+
 # Caching
 
 ## Multi-Layer Cache
