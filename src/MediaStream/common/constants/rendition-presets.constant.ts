@@ -6,7 +6,8 @@
  * (`common/utils/rendition.util.ts`), before the request is hashed into its
  * cache identity. Every URL a client has ever been given keeps working: it is
  * answered with the nearest preset at or above what it asked for, so a
- * rendition is never smaller than requested. Widening or narrowing a ladder
+ * rendition is never smaller than requested, up to the widest preset (a wider
+ * request gets the widest). Widening or narrowing a ladder
  * re-keys the renditions it changes and needs no `PROCESSING_VERSION` bump.
  */
 

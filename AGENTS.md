@@ -87,7 +87,7 @@ Every uploaded-media URL carries the tenant segment; `media/uploads/…` (no ten
 ### Per-Tenant Cache Flush
 
 `POST /admin/cache/flush-tenant` (`x-internal-secret: <INTERNAL_ADMIN_SECRET>`, body `{ "tenantSchema": "acme" }`) re-reads Django's tenant feed, clears tiers bottom-up (rendition store → Redis → memory), and broadcasts over Redis pub/sub (`mediastream:tenant-flush:{REDIS_DB}`) to clear every replica.
-`TenantCacheEpochs` fences in-flight writes and backfills so pre-flush reads never repopulate a cleared tier; any incomplete tier or failed feed refresh returns 503 `TENANT_FLUSH_INCOMPLETE` so Django retries.
+`TenantCacheEpochs` fences in-flight writes and backfills so pre-flush reads never repopulate a cleared tier. The replica that takes the request answers 503 `TENANT_FLUSH_INCOMPLETE` when one of its own tiers or its feed re-read failed, so Django retries; a peer's failure is not reported back (pub/sub is fire-and-forget).
 See [docs/caching.md](docs/caching.md) for the full flush protocol, response shape, and epoch fencing details.
 
 ### Image Sources
