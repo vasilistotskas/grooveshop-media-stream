@@ -162,7 +162,11 @@ export class HealthController {
 
 		try {
 			// Readiness probe: checks ONLY in-process state required to serve
-			// traffic. Do NOT include external dependencies (Redis, upstream HTTP)
+			// traffic. Memory is not one of them: a transient heap or RSS peak
+			// during image work must not drop the pod from the Service (a peak on
+			// every replica at once would leave none serving). A sustained heap
+			// problem is /health/live's job (kubelet restarts the pod) and
+			// /health's report. Do NOT include external dependencies (Redis, upstream HTTP)
 			// here — a transient Redis blip would otherwise mark every pod
 			// NotReady simultaneously, triggering a cascading K8s restart storm.
 			// The service degrades gracefully without Redis (multi-layer cache
@@ -171,7 +175,6 @@ export class HealthController {
 			// Use GET /health for full diagnostics including external deps,
 			// or GET /health/dependencies for an external-dep-only snapshot.
 			const result = await this.health.check([
-				() => this.memoryIndicator.isHealthy(),
 				() => this.sharpHealthIndicator.isHealthy(),
 			])
 
