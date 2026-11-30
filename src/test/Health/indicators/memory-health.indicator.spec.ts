@@ -167,6 +167,7 @@ describe('memoryHealthIndicator', () => {
 		it('measures the resident set against the container limit, not the host RAM', () => {
 			const limit = 1280 * 1024 * 1024
 			vi.spyOn(process, 'constrainedMemory').mockReturnValue(limit)
+			vi.spyOn(os, 'totalmem').mockReturnValue(16 * limit)
 
 			const memoryInfo = indicator.getCurrentMemoryInfo()
 
@@ -182,7 +183,17 @@ describe('memoryHealthIndicator', () => {
 		})
 
 		it('ignores the host being nearly out of free memory', async () => {
-			vi.spyOn(os, 'freemem').mockReturnValue(1024 * 1024)
+			const mib = 1024 * 1024
+			vi.spyOn(process, 'constrainedMemory').mockReturnValue(1280 * mib)
+			vi.spyOn(os, 'totalmem').mockReturnValue(16 * 1024 * mib)
+			vi.spyOn(process, 'memoryUsage').mockReturnValue({
+				rss: 200 * mib,
+				heapTotal: 60 * mib,
+				heapUsed: 50 * mib,
+				external: 10 * mib,
+				arrayBuffers: 5 * mib,
+			})
+			vi.spyOn(os, 'freemem').mockReturnValue(mib)
 
 			const result = await indicator.isHealthy()
 
