@@ -1,5 +1,7 @@
+import os from 'node:os'
+import process from 'node:process'
 import { Test, TestingModule } from '@nestjs/testing'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryHealthIndicator } from '#microservice/Health/indicators/memory-health.indicator'
 import 'reflect-metadata'
 
@@ -12,6 +14,10 @@ describe('memoryHealthIndicator', () => {
 		}).compile()
 
 		indicator = module.get<MemoryHealthIndicator>(MemoryHealthIndicator)
+	})
+
+	afterEach(() => {
+		vi.restoreAllMocks()
 	})
 
 	describe('health Check', () => {
@@ -67,7 +73,7 @@ describe('memoryHealthIndicator', () => {
 			// The warning status should be in the details, not the main status
 		})
 
-		it('should return unhealthy status when system memory usage is critical', async () => {
+		it('should return unhealthy status when process memory usage is critical', async () => {
 			vi.spyOn(indicator as any, 'getMemoryInfo').mockReturnValue({
 				totalMemory: 1000,
 				freeMemory: 50,
@@ -88,7 +94,7 @@ describe('memoryHealthIndicator', () => {
 			expect(result).toHaveProperty('memory')
 			expect(result.memory.status).toBe('down')
 			expect(result.memory).toHaveProperty('message')
-			expect(result.memory.message).toContain('System memory critically high')
+			expect(result.memory.message).toContain('Process memory critically high')
 		})
 
 		it('should return unhealthy status when heap memory usage is critical', async () => {
@@ -134,8 +140,8 @@ describe('memoryHealthIndicator', () => {
 			const result = await indicator.isHealthy()
 
 			expect(result.memory).toHaveProperty('thresholds')
-			expect(result.memory.thresholds).toHaveProperty('systemMemoryWarning')
-			expect(result.memory.thresholds).toHaveProperty('systemMemoryCritical')
+			expect(result.memory.thresholds).toHaveProperty('processMemoryWarning')
+			expect(result.memory.thresholds).toHaveProperty('processMemoryCritical')
 			expect(result.memory.thresholds).toHaveProperty('heapMemoryWarning')
 			expect(result.memory.thresholds).toHaveProperty('heapMemoryCritical')
 		})
@@ -156,6 +162,49 @@ describe('memoryHealthIndicator', () => {
 			expect(typeof memoryInfo.memoryUsagePercentage).toBe('number')
 			expect(memoryInfo.memoryUsagePercentage).toBeGreaterThanOrEqual(0)
 			expect(memoryInfo.memoryUsagePercentage).toBeLessThanOrEqual(1)
+		})
+
+		it('measures the resident set against the container limit, not the host RAM', () => {
+			const limit = 1280 * 1024 * 1024
+			vi.spyOn(process, 'constrainedMemory').mockReturnValue(limit)
+			vi.spyOn(os, 'totalmem').mockReturnValue(16 * limit)
+			vi.spyOn(process, 'memoryUsage').mockReturnValue({
+				rss: limit / 4,
+				heapTotal: 60 * 1024 * 1024,
+				heapUsed: 50 * 1024 * 1024,
+				external: 10 * 1024 * 1024,
+				arrayBuffers: 5 * 1024 * 1024,
+			})
+
+			const memoryInfo = indicator.getCurrentMemoryInfo()
+
+			expect(memoryInfo.totalMemory).toBe(1280)
+			expect(memoryInfo.usedMemory).toBe(320)
+			expect(memoryInfo.memoryUsagePercentage).toBe(0.25)
+		})
+
+		it.each([0, Number.MAX_SAFE_INTEGER * 1000])('falls back to the host RAM when the container limit is %s', (constrained) => {
+			vi.spyOn(process, 'constrainedMemory').mockReturnValue(constrained)
+
+			expect(indicator.getCurrentMemoryInfo().totalMemory).toBe(Math.round(os.totalmem() / (1024 * 1024)))
+		})
+
+		it('ignores the host being nearly out of free memory', async () => {
+			const mib = 1024 * 1024
+			vi.spyOn(process, 'constrainedMemory').mockReturnValue(1280 * mib)
+			vi.spyOn(os, 'totalmem').mockReturnValue(16 * 1024 * mib)
+			vi.spyOn(process, 'memoryUsage').mockReturnValue({
+				rss: 200 * mib,
+				heapTotal: 60 * mib,
+				heapUsed: 50 * mib,
+				external: 10 * mib,
+				arrayBuffers: 5 * mib,
+			})
+			vi.spyOn(os, 'freemem').mockReturnValue(mib)
+
+			const result = await indicator.isHealthy()
+
+			expect(result.memory.status).toBe('up')
 		})
 
 		it('should format memory values in MB', () => {

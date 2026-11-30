@@ -114,7 +114,7 @@ See [docs/processing-pipeline.md](docs/processing-pipeline.md) for pre-generatio
 
 ### Health Endpoints
 
-`GET /health` (full), `/health/detailed` (system info, internal IPs only), `/health/ready` (memory + Sharp only; never external dependencies), `/health/live` (heap against V8's `heap_size_limit`), `/health/dependencies` (external deps, internal IPs only), `/health/circuit-breaker`, `POST /health/circuit-breaker/reset` (`x-internal-secret`).
+`GET /health` (full), `/health/detailed` (system info, internal IPs only), `/health/ready` (Sharp only; never memory, which a transient peak must not turn into a 503, and never external dependencies), `/health/live` (heap against V8's `heap_size_limit`; the memory indicator in `/health` measures RSS against the container's limit, never the host's free RAM), `/health/dependencies` (external deps, internal IPs only), `/health/circuit-breaker`, `POST /health/circuit-breaker/reset` (`x-internal-secret`).
 
 **Indicators must never throw.** Terminus has no `HealthCheckError` and rethrows anything an indicator rejects with, which escapes as a 500 with no body. `BaseHealthIndicator.isHealthy()` therefore catches and *returns* a `down` result; only a returned `down` makes `HealthCheckService` answer 503. Subclasses implement `performHealthCheck()` and may throw freely.
 
