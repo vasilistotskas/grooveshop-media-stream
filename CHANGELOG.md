@@ -1,3 +1,10 @@
+## [3.15.2](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.15.1...v3.15.2) (2026-11-30)
+
+
+### Bug Fixes
+
+* **health:** keep memory out of readiness and measure it against the container limit ([#78](https://github.com/vasilistotskas/grooveshop-media-stream/issues/78)) ([b92af9a](https://github.com/vasilistotskas/grooveshop-media-stream/commit/b92af9aeebd9ce15c43c85aaaecaafe38df04e31))
+
 ## [3.15.1](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.15.0...v3.15.1) (2026-11-25)
 
 
