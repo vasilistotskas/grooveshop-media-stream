@@ -168,12 +168,19 @@ describe('memoryHealthIndicator', () => {
 			const limit = 1280 * 1024 * 1024
 			vi.spyOn(process, 'constrainedMemory').mockReturnValue(limit)
 			vi.spyOn(os, 'totalmem').mockReturnValue(16 * limit)
+			vi.spyOn(process, 'memoryUsage').mockReturnValue({
+				rss: limit / 4,
+				heapTotal: 60 * 1024 * 1024,
+				heapUsed: 50 * 1024 * 1024,
+				external: 10 * 1024 * 1024,
+				arrayBuffers: 5 * 1024 * 1024,
+			})
 
 			const memoryInfo = indicator.getCurrentMemoryInfo()
 
 			expect(memoryInfo.totalMemory).toBe(1280)
-			expect(memoryInfo.usedMemory).toBe(memoryInfo.processMemory.rss)
-			expect(memoryInfo.memoryUsagePercentage).toBeCloseTo(process.memoryUsage().rss / limit, 2)
+			expect(memoryInfo.usedMemory).toBe(320)
+			expect(memoryInfo.memoryUsagePercentage).toBe(0.25)
 		})
 
 		it.each([0, Number.MAX_SAFE_INTEGER * 1000])('falls back to the host RAM when the container limit is %s', (constrained) => {
