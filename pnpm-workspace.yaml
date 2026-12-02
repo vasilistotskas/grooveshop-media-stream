@@ -12,7 +12,7 @@ overrides:
   # 7.x line patched in 7.28.0. Capped at <8 so the 7.x consumers
   # (@semantic-release/github) stay on the major they declare: an
   # unbounded floor would hand them undici 8, whose handler API differs.
-  # jsdom (30) depends on undici 8 itself, outside this selector. The
+  # jsdom depends on undici 8 itself, outside this selector. The
   # 6.x copy (@actions/http-client) is left untouched.
   'undici@>=7.0.0 <7.28.0': '>=7.28.0 <8'
   # CVE-2026-5079 (HIGH) — multer DoS, patched in 2.2.0.
@@ -35,7 +35,7 @@ overrides:
   # GHSA-qxr8-q827-836c — glob patched in 14.0.6; rimraf declares ^14.
   'glob@<14.0.6': '>=14.0.6 <15'
   # GHSA-238p-pmpm-9mq7 — katex patched in 0.18.2. micromark-extension-math
-  # (under @eslint/markdown) declares ^0.16 and only keeps the
-  # `renderToString` reference of its HTML renderer, which nothing here
-  # calls: the markdown lint only uses its syntax extension.
+  # (under @eslint/markdown) declares ^0.16. eslint.config.mjs sets
+  # `markdown: false`, so @eslint/markdown is never loaded here and katex
+  # never runs; the package still imports with 0.19.
   'katex@<0.18.2': '>=0.18.2'
