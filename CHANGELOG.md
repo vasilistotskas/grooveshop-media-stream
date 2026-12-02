@@ -1,3 +1,10 @@
+## [3.15.3](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.15.2...v3.15.3) (2026-12-02)
+
+
+### Bug Fixes
+
+* **deps:** clear the open Dependabot alerts (cross-spawn, terser, minimatch, glob, katex) ([#81](https://github.com/vasilistotskas/grooveshop-media-stream/issues/81)) ([e51f0bb](https://github.com/vasilistotskas/grooveshop-media-stream/commit/e51f0bb5089a448ddc177b68f098883864be56d3))
+
 ## [3.15.2](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.15.1...v3.15.2) (2026-11-30)
 
 
