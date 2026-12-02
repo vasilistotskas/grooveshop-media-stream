@@ -33,13 +33,15 @@ export default defineConfig({
 				'**/node_modules/**/*',
 				'**/.cache/**/*',
 			],
-			// Floors sit ~2 points under the measured baseline so regressions
-			// fail CI while normal churn does not. Raise them as coverage grows.
+			// Floors sit ~2 points under the measured baseline, rounded down, so
+			// regressions fail CI while normal churn does not. Baseline 2026-12-02:
+			// statements 91.60, branches 85.12, functions 91.03, lines 91.76.
+			// Raise them as coverage grows; never lower them to make a run pass.
 			thresholds: {
-				statements: 87,
-				branches: 79,
-				functions: 86,
-				lines: 88,
+				statements: 89,
+				branches: 83,
+				functions: 89,
+				lines: 89,
 			},
 			clean: true,
 			cleanOnRerun: true,
