@@ -19,3 +19,23 @@ overrides:
   'multer@<2.2.0': '>=2.2.0'
   # CVE-2026-12143 (HIGH) — form-data, patched in 4.0.6.
   'form-data@<4.0.6': '>=4.0.6'
+  # GHSA-ghv9-86vm-4v8m (critical, command injection on Windows) —
+  # cross-spawn patched in 7.1.0. Every parent (eslint, execa, the Nest
+  # and semantic-release tooling) declares ^7, so the floor stays inside
+  # that range and below 8.
+  'cross-spawn@<7.1.0': '>=7.1.0 <8'
+  # GHSA-6jpm-p5cq-9q44 — terser patched in 5.51.3. Its parents
+  # (terser-webpack-plugin, vite's optional peer) declare ^5.
+  'terser@<5.51.3': '>=5.51.3 <6'
+  # GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4 — minimatch patched in
+  # 11.0.1 and 11.0.8. @swc/cli declares ^9 and typescript-estree ^10,
+  # so 11 is outside both ranges: the 11 line keeps the `minimatch`
+  # named export they call, and the build and the lint run through them.
+  'minimatch@<11.0.8': '>=11.0.8 <12'
+  # GHSA-qxr8-q827-836c — glob patched in 14.0.6; rimraf declares ^14.
+  'glob@<14.0.6': '>=14.0.6 <15'
+  # GHSA-238p-pmpm-9mq7 — katex patched in 0.18.2. micromark-extension-math
+  # (under @eslint/markdown) declares ^0.16 and only keeps the
+  # `renderToString` reference of its HTML renderer, which nothing here
+  # calls: the markdown lint only uses its syntax extension.
+  'katex@<0.18.2': '>=0.18.2'
