@@ -67,7 +67,7 @@
   "devDependencies": {
     "@antfu/eslint-config": "10.0.0",
     "@nestjs/cli": "12.0.15",
-    "@nestjs/testing": "12.6.0",
+    "@nestjs/testing": "12.6.3",
     "@semantic-release/changelog": "7.0.0",
     "@semantic-release/commit-analyzer": "13.0.1",
     "@semantic-release/git": "11.0.1",
@@ -78,17 +78,17 @@
     "@swc/core": "1.16.22",
     "@types/compression": "1.8.1",
     "@types/express": "5.0.6",
-    "@types/node": "26.6.6",
+    "@types/node": "26.6.11",
     "@types/supertest": "7.2.1",
-    "@vitest/coverage-v8": "5.1.1",
+    "@vitest/coverage-v8": "5.1.2",
     "@vitest/eslint-plugin": "1.6.28",
-    "eslint": "10.15.0",
+    "eslint": "10.16.0",
     "rimraf": "6.1.4",
-    "semantic-release": "25.0.9",
+    "semantic-release": "26.0.1",
     "supertest": "7.3.2",
     "typescript": "6.0.3",
     "unplugin-swc": "2.0.0",
-    "vitest": "5.1.1"
+    "vitest": "5.1.2"
   },
   "release": {
     "branches": [
