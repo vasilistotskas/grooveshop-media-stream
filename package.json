@@ -41,7 +41,7 @@
     "semantic-release": "semantic-release"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3.1176.0",
+    "@aws-sdk/client-s3": "^3.1180.0",
     "@nestjs/axios": "12.0.2",
     "@nestjs/common": "12.6.0",
     "@nestjs/config": "12.1.1",
