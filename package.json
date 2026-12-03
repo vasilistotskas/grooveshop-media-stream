@@ -62,7 +62,7 @@
     "node-cache": "5.1.2",
     "reflect-metadata": "0.2.2",
     "rxjs": "7.8.2",
-    "sharp": "0.35.5"
+    "sharp": "0.35.6"
   },
   "devDependencies": {
     "@antfu/eslint-config": "10.0.0",
