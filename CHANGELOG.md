@@ -1,3 +1,10 @@
+## [3.15.4](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.15.3...v3.15.4) (2026-12-04)
+
+
+### Bug Fixes
+
+* **deps:** bump nestjs 12.6.3, sharp 0.35.6, client-s3, dompurify and the dev tooling ([#92](https://github.com/vasilistotskas/grooveshop-media-stream/issues/92)) ([0542775](https://github.com/vasilistotskas/grooveshop-media-stream/commit/0542775162e2161c8c567bd6f4298fe2f26fdea0)), closes [#85](https://github.com/vasilistotskas/grooveshop-media-stream/issues/85) [#87](https://github.com/vasilistotskas/grooveshop-media-stream/issues/87) [#89](https://github.com/vasilistotskas/grooveshop-media-stream/issues/89) [#90](https://github.com/vasilistotskas/grooveshop-media-stream/issues/90) [#86](https://github.com/vasilistotskas/grooveshop-media-stream/issues/86) [#88](https://github.com/vasilistotskas/grooveshop-media-stream/issues/88)
+
 ## [3.15.3](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.15.2...v3.15.3) (2026-12-02)
 
 
