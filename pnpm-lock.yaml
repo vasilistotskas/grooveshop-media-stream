@@ -245,8 +245,8 @@ importers:
         specifier: 8.3.0
         version: 8.3.0
       ioredis:
-        specifier: 6.1.0
-        version: 6.1.0(supports-color@7.2.0)
+        specifier: 6.1.1
+        version: 6.1.1(supports-color@7.2.0)
       isomorphic-dompurify:
         specifier: ^4.9.0
         version: 4.9.0(@noble/hashes@1.8.0)
@@ -3348,8 +3348,8 @@ packages:
   inspect-with-kind@1.0.5:
     resolution: {integrity: sha512-MAQUJuIo7Xqk8EVNP+6d3CKq9c80hi4tjIbIAT6lmGW9W6WzlHiu9PS8uSuUYU+Do+j1baiFp3H25XEVxDIG2g==}
 
-  ioredis@6.1.0:
-    resolution: {integrity: sha512-0ooWUoxEiWEcCA0FFBsmCnYHnjiFgWPQwA144NxpQzLIVkW20JUjAoKtMg+7spFn+6OAI68XwpcLcGKW5xe4UA==}
+  ioredis@6.1.1:
+    resolution: {integrity: sha512-aLLXoW/hhTysX3B2DFhVRZSaJ2J58xWDh7Z96Eyvph8sYQI7TBTzQ2emR7dqdHO+2+JpfVJut5zaXHYFJQRhVQ==}
     engines: {node: '>=20.0.0'}
 
   ipaddr.js@1.9.1:
@@ -8446,7 +8446,7 @@ snapshots:
     dependencies:
       kind-of: 6.0.3
 
-  ioredis@6.1.0(supports-color@7.2.0):
+  ioredis@6.1.1(supports-color@7.2.0):
     dependencies:
       '@ioredis/commands': 2.4.0
       debug: 4.4.3(supports-color@7.2.0)
