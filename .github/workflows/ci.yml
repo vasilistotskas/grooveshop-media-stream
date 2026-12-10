@@ -61,6 +61,9 @@ jobs:
   ci:
     name: Quality, Test & Build
     runs-on: ubuntu-latest
+    outputs:
+      lines: ${{ steps.figures.outputs.lines }}
+      branches: ${{ steps.figures.outputs.branches }}
     timeout-minutes: 20
     services:
       redis:
@@ -157,6 +160,25 @@ jobs:
           name: coverage-report
           path: coverage/
           retention-days: 7
+
+      # The figures the README badge shows (the coverage-badge job).
+      - name: Coverage figures
+        id: figures
+        run: >-
+          jq -r '.total | "lines=\(.lines.pct)", "branches=\(.branches.pct)"'
+          coverage/coverage-summary.json | tee -a "$GITHUB_OUTPUT"
+
+  coverage-badge:
+    needs: ci
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    permissions:
+      contents: write
+    # The one badge drawer every GrooveShop repository calls (its header
+    # says how the badge is drawn and where it is kept).
+    uses: vasilistotskas/grooveshop-django-api/.github/workflows/coverage-badge.yml@main
+    with:
+      lines: ${{ needs.ci.outputs.lines }}
+      branches: ${{ needs.ci.outputs.branches }}
 
   release:
     name: Release

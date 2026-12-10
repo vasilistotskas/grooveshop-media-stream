@@ -1,4 +1,5 @@
 [![CI](https://github.com/vasilistotskas/grooveshop-media-stream/actions/workflows/ci.yml/badge.svg)](https://github.com/vasilistotskas/grooveshop-media-stream/actions/workflows/ci.yml)
+[![Coverage](https://raw.githubusercontent.com/vasilistotskas/grooveshop-media-stream/badges/coverage.svg)](https://github.com/vasilistotskas/grooveshop-media-stream/actions/workflows/ci.yml)
 
 # grooveshop-media-stream
 
