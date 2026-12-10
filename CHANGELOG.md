@@ -1,3 +1,10 @@
+## [3.15.5](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.15.4...v3.15.5) (2026-12-10)
+
+
+### Bug Fixes
+
+* **deps:** bump helmet 9, Node 26.15, pnpm 12.28, axios, ioredis and terminus ([#98](https://github.com/vasilistotskas/grooveshop-media-stream/issues/98)) ([90632e3](https://github.com/vasilistotskas/grooveshop-media-stream/commit/90632e3f1fee91c7131c2b4f0134df4aeabf6d15))
+
 ## [3.15.4](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.15.3...v3.15.4) (2026-12-04)
 
 
