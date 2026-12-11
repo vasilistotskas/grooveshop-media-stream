@@ -1,3 +1,10 @@
+## [3.15.6](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.15.5...v3.15.6) (2026-12-11)
+
+
+### Bug Fixes
+
+* **deps:** bump pnpm 12.29, @aws-sdk/client-s3 and @types/node; minimatch override ([#100](https://github.com/vasilistotskas/grooveshop-media-stream/issues/100)) ([e4b9313](https://github.com/vasilistotskas/grooveshop-media-stream/commit/e4b9313c3fd4ed506d42c3287796668a6ffef98b))
+
 ## [3.15.5](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.15.4...v3.15.5) (2026-12-10)
 
 
