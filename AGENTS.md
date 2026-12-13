@@ -157,3 +157,12 @@ Copy `.env.example` to `.env`. Critical ones: `PORT` (default 3003), `BACKEND_UR
 - Unit tests in `src/test/` as `*.spec.ts`, E2E in `src/test/e2e/` as `*.e2e-spec.ts`, performance specs in `src/test/performance/` (own config). `src/test/helpers/config-service.mock.ts` provides `createConfigServiceMock(overrides)` — a `ConfigService` double with every schema default; config is read in constructors, so build a new instance per configuration under test
 - Prefer fake timers (`vi.useFakeTimers`) over real sleeps and `vi.stubEnv` over `process.env` writes
 - Node.js per `engines` in `package.json`, pnpm package manager (`packageManager` field)
+
+## What's new entries
+
+A change store staff will notice ships with a `whats-new/<slug>.yaml` entry (Greek and English,
+plain words, the glossary's terms); it reaches the store admin only once its release is live.
+Every `feat`, `fix` and `perf` pull request declares one line in its body, checked by CI:
+`What's new: whats-new/<slug>.yaml`, `What's new: in <repo>#<n>` (the entry lives in another
+repository's PR) or `What's new: none`. The schema, glossary, checks and pipeline live in
+grooveshop-django-api: [`docs/whats-new.md`](https://github.com/vasilistotskas/grooveshop-django-api/blob/main/docs/whats-new.md).
