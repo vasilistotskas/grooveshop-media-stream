@@ -124,9 +124,12 @@ GitHub Container Registry. The cluster runs the version pinned in the GitOps rep
 ## Documentation
 
 - [`docs/`](docs/), published on the docs site:
+  [`caching.md`](docs/caching.md) (the memory and Redis tiers, the per-tenant flush),
+  [`processing-pipeline.md`](docs/processing-pipeline.md) (from request to processed image),
   [`observability.md`](docs/observability.md) (request logs and metrics),
-  [`renditions.md`](docs/renditions.md) (presets, the rendition store, pre-generation) and
-  [`image-limits.md`](docs/image-limits.md) (source limits and the contract the API reads).
+  [`renditions.md`](docs/renditions.md) (presets, the rendition store, pre-generation),
+  [`image-limits.md`](docs/image-limits.md) (source limits and the contract the API reads) and
+  [`whats-new.md`](docs/whats-new.md) (the release notes store staff read in the admin).
 - [Media stream developer docs](https://docs.grooveshop.space/dev/media/) (behind basic auth).
 - [docs.grooveshop.space](https://docs.grooveshop.space): the platform documentation site.
 
