@@ -38,7 +38,7 @@
     "test:perf": "vitest run --config src/test/vitest.perf.ts",
     "test:coverage": "vitest run --coverage",
     "cache:clear": "node scripts/clear-cache.cjs",
-    "semantic-release": "semantic-release"
+    "semantic-release": "26.0.2"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1189.0",
@@ -68,12 +68,12 @@
     "@antfu/eslint-config": "10.0.0",
     "@nestjs/cli": "12.0.15",
     "@nestjs/testing": "12.6.3",
-    "@semantic-release/changelog": "7.0.0",
-    "@semantic-release/commit-analyzer": "13.0.1",
-    "@semantic-release/git": "11.0.1",
-    "@semantic-release/github": "12.0.11",
-    "@semantic-release/npm": "13.2.0",
-    "@semantic-release/release-notes-generator": "14.1.1",
+    "@semantic-release/changelog": "8.0.0",
+    "@semantic-release/commit-analyzer": "14.0.0",
+    "@semantic-release/git": "12.0.0",
+    "@semantic-release/github": "13.0.0",
+    "@semantic-release/npm": "14.0.0",
+    "@semantic-release/release-notes-generator": "15.0.1",
     "@swc/cli": "0.8.2",
     "@swc/core": "1.16.30",
     "@types/compression": "1.8.1",
