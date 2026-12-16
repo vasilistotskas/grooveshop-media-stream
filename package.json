@@ -38,7 +38,7 @@
     "test:perf": "vitest run --config src/test/vitest.perf.ts",
     "test:coverage": "vitest run --coverage",
     "cache:clear": "node scripts/clear-cache.cjs",
-    "semantic-release": "26.0.2"
+    "semantic-release": "semantic-release"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1189.0",
@@ -84,7 +84,7 @@
     "@vitest/eslint-plugin": "1.6.28",
     "eslint": "10.16.0",
     "rimraf": "6.1.4",
-    "semantic-release": "25.0.9",
+    "semantic-release": "26.0.2",
     "supertest": "7.3.2",
     "typescript": "6.0.3",
     "unplugin-swc": "2.0.0",
