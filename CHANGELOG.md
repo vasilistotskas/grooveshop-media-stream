@@ -1,3 +1,9 @@
+## [3.15.7](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.15.6...v3.15.7) (2026-12-17)
+
+### Bug Fixes
+
+* **deps:** NestJS 12.7.2, ioredis 6.2 and the rest of the December round ([#110](https://github.com/vasilistotskas/grooveshop-media-stream/issues/110)) ([49b0d17](https://github.com/vasilistotskas/grooveshop-media-stream/commit/49b0d17c55946891612a5ab68aac566aa6c618bc))
+
 ## [3.15.6](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.15.5...v3.15.6) (2026-12-11)
 
 
