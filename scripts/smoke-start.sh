@@ -36,13 +36,20 @@ trap stop_app EXIT
 trap 'exit 143' TERM
 trap 'exit 130' INT
 
+# Microseconds since the epoch. SECONDS counts whole seconds, so a deadline
+# kept in it lets a request start with up to a second less left than it says.
+now_us() {
+  local now=${EPOCHREALTIME/[.,]/}
+  echo "$((10#$now))"
+}
+
 wait_until_live() {
   node build/dist/main &
   pid=$!
 
-  local deadline=$((SECONDS + SMOKE_TIMEOUT_SECONDS))
-  local status remaining
-  while ((SECONDS < deadline)); do
+  local deadline=$(($(now_us) + SMOKE_TIMEOUT_SECONDS * 1000000))
+  local status remaining cap
+  while (($(now_us) < deadline)); do
     if ! kill -0 "$pid" 2>/dev/null; then
       status=0
       wait "$pid" || status=$?
@@ -50,12 +57,15 @@ wait_until_live() {
       pid=''
       return 1
     fi
-    # A request never runs past the deadline, so no answer after it counts
-    # (and curl reads --max-time 0 as no limit at all).
-    remaining=$((deadline - SECONDS))
+    # A request never runs past the deadline (at most 2 s each), and an
+    # answer is checked against it again, so none after it counts. curl
+    # reads --max-time 0 as no limit at all, hence the stop at zero.
+    remaining=$((deadline - $(now_us)))
     ((remaining > 0)) || break
-    if curl --silent --fail --max-time "$((remaining < 2 ? remaining : 2))" --output /dev/null \
-      "http://127.0.0.1:${PORT}/health/live"; then
+    ((remaining < 2000000)) || remaining=2000000
+    printf -v cap '%d.%06d' "$((remaining / 1000000))" "$((remaining % 1000000))"
+    if curl --silent --fail --max-time "$cap" --output /dev/null \
+      "http://127.0.0.1:${PORT}/health/live" && (($(now_us) <= deadline)); then
       echo "Production build is live: /health/live answered on port ${PORT}"
       return 0
     fi
