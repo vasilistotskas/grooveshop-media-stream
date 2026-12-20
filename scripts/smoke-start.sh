@@ -41,7 +41,7 @@ wait_until_live() {
   pid=$!
 
   local deadline=$((SECONDS + SMOKE_TIMEOUT_SECONDS))
-  local status
+  local status remaining
   while ((SECONDS < deadline)); do
     if ! kill -0 "$pid" 2>/dev/null; then
       status=0
@@ -50,7 +50,12 @@ wait_until_live() {
       pid=''
       return 1
     fi
-    if curl --silent --fail --max-time 2 --output /dev/null "http://127.0.0.1:${PORT}/health/live"; then
+    # A request never runs past the deadline, so no answer after it counts
+    # (and curl reads --max-time 0 as no limit at all).
+    remaining=$((deadline - SECONDS))
+    ((remaining > 0)) || break
+    if curl --silent --fail --max-time "$((remaining < 2 ? remaining : 2))" --output /dev/null \
+      "http://127.0.0.1:${PORT}/health/live"; then
       echo "Production build is live: /health/live answered on port ${PORT}"
       return 0
     fi
