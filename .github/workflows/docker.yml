@@ -6,11 +6,12 @@ on:
   # Branch builds for the multi-tenant staging dry-run: semantic-release
   # only cuts versions on main, so images off other branches are minted
   # by dispatching this workflow on the branch ref with an explicit tag
-  # (e.g. vX.Y.Z-mt.1).
+  # (e.g. vX.Y.Z-mt.1). The tag must carry a pre-release suffix, so a hand-run
+  # build can never overwrite the image of a release.
   workflow_dispatch:
     inputs:
       image_tag:
-        description: "Explicit image tag for branch builds (e.g. v1.2.3-mt.1)"
+        description: "Explicit pre-release image tag for branch builds (e.g. v1.2.3-mt.1); a release tag is refused"
         required: true
         type: string
 
@@ -24,6 +25,17 @@ jobs:
       contents: read
       security-events: write
     steps:
+      # First, before anything is checked out, logged in to or pushed.
+      - name: Validate the image tag
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          IMAGE_TAG: ${{ inputs.image_tag }}
+        run: |
+          if ! [[ "$IMAGE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[a-z0-9.]+$ ]]; then
+            echo "::error::image_tag must be a pre-release tag such as v1.2.3-mt.1 (matching ^v[0-9]+\.[0-9]+\.[0-9]+-[a-z0-9.]+\$); got: ${IMAGE_TAG}"
+            exit 1
+          fi
+
       - name: Check out the repo
         uses: actions/checkout@v7
 
@@ -56,7 +68,7 @@ jobs:
           # Releases get the release tag plus a moving `latest` (docker/compose.yaml
           # defaults to it); dispatched branch builds use the explicit input tag only.
           tags: |
-            type=ref,event=tag
+            type=ref,event=tag,enable=${{ github.event_name == 'release' }}
             type=raw,value=latest,enable=${{ github.event_name == 'release' }}
             type=raw,value=${{ inputs.image_tag }},enable=${{ github.event_name == 'workflow_dispatch' }}
 

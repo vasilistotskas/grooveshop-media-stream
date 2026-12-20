@@ -15,9 +15,16 @@ on:
       - '.editorconfig'
   workflow_dispatch:
 
+# A new push to a pull request cancels the run it supersedes: those runs
+# share a group named after the pull request's number (not its branch: two
+# forks may both send a branch called ``main``). Every other run (a push to
+# main, a dispatch) is a group of its own, so it is never cancelled and never
+# waits: a cancelled run on main could be in the middle of a release (a tag
+# pushed, its GitHub release not yet, so no image). Releases still happen one
+# at a time (``concurrency: release`` on that job).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -118,7 +125,7 @@ jobs:
         run: pnpm run test:e2e
         timeout-minutes: 15
 
-      - name: Test production build
+      - name: Start the production build
         env:
           NODE_ENV: production
           CORS_ORIGIN: https://store.example.com
@@ -126,15 +133,9 @@ jobs:
           # The CI Redis service has no password; this only satisfies the
           # production-mode guard in RedisCacheService (ioredis warns and continues).
           REDIS_PASSWORD: ci_smoke_test_password
-        run: |
-          exit_code=1
-          timeout 10s pnpm run prod || exit_code=$?
-          if [ "$exit_code" -eq 124 ]; then
-            echo "Production build starts successfully"
-          else
-            echo "Production build failed with exit code $exit_code"
-            exit "$exit_code"
-          fi
+          PORT: 3003
+          SMOKE_TIMEOUT_SECONDS: 30
+        run: scripts/smoke-start.sh
 
       - name: Coverage summary
         if: always()
@@ -192,7 +193,6 @@ jobs:
       contents: write
       issues: write
       pull-requests: write
-      id-token: write
 
     steps:
       - name: Checkout code
