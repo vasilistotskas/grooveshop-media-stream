@@ -87,7 +87,7 @@ pnpm run test           # Unit and integration tests
 pnpm run test:coverage  # Same suite with the coverage floors from vitest.config.ts
 pnpm run test:e2e       # End-to-end tests
 pnpm run test:perf      # Performance specs (excluded from `test`)
-pnpm run cache:clear    # Clear the Redis image cache and the scratch directory
+pnpm run cache:clear    # Empty the whole Redis database (FLUSHDB: every key, not only images) and clear the scratch directory
 ```
 
 Run one file with `pnpm exec vitest run <path-to-spec> --no-coverage`.
