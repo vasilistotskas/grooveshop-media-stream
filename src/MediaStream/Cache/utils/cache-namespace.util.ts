@@ -3,8 +3,11 @@ import { PUBLIC_TENANT_SCHEMA } from '#microservice/common/constants/tenant.cons
 const IMAGE_PREFIX = 'image'
 const SEPARATOR = ':'
 
+/** What the key of every image entry of every tenant starts with. */
+export const IMAGE_KEY_PREFIX = `${IMAGE_PREFIX}${SEPARATOR}`
+
 /** SCAN pattern covering every image entry of every tenant. */
-export const IMAGE_KEY_PATTERN = `${IMAGE_PREFIX}${SEPARATOR}*`
+export const IMAGE_KEY_PATTERN = `${IMAGE_KEY_PREFIX}*`
 
 /**
  * Per-tenant namespace: keys live under `image:{tenantSchema}:…` in every

@@ -10,6 +10,8 @@ interface MockSubscriber {
 	status: string
 	connect: ReturnType<typeof vi.fn>
 	subscribe: ReturnType<typeof vi.fn>
+	ping: ReturnType<typeof vi.fn>
+	disconnect: ReturnType<typeof vi.fn>
 	quit: ReturnType<typeof vi.fn>
 	on: ReturnType<typeof vi.fn>
 }
@@ -41,6 +43,8 @@ vi.mock('ioredis', () => {
 				return Promise.resolve()
 			}),
 			subscribe: vi.fn().mockResolvedValue(1),
+			ping: vi.fn().mockResolvedValue('PONG'),
+			disconnect: vi.fn(),
 			quit: vi.fn().mockResolvedValue('OK'),
 			on: vi.fn(),
 		}
@@ -122,6 +126,8 @@ describe('redisCacheService', () => {
 				db: 2,
 				maxRetriesPerRequest: 3,
 				lazyConnect: true,
+				// A dropped write must not come back on the next connection, after a flush.
+				autoResendUnfulfilledCommands: false,
 				retryStrategy: expect.any(Function),
 			}))
 			expect(redis.connect).toHaveBeenCalledOnce()
@@ -217,7 +223,7 @@ describe('redisCacheService', () => {
 		it('should open the subscriber as a duplicate of the main connection and connect it once', () => {
 			expect(redis.duplicate).toHaveBeenCalledOnce()
 			expect(redis.subscriber.connect).toHaveBeenCalledOnce()
-			expect(redis.subscriber.on.mock.calls.map(([event]) => event)).toEqual(['message', 'ready', 'error'])
+			expect(redis.subscriber.on.mock.calls.map(([event]) => event)).toEqual(['message', 'ready', 'close', 'error'])
 		})
 
 		it('should subscribe a channel registered after the subscriber is ready', () => {
@@ -244,6 +250,96 @@ describe('redisCacheService', () => {
 			listener('ready')()
 
 			expect(redis.subscriber.subscribe).toHaveBeenCalledExactlyOnceWith('a', 'b')
+		})
+
+		describe('lost subscriptions', () => {
+			const settle = async (): Promise<void> => {
+				await new Promise(resolve => setImmediate(resolve))
+			}
+
+			it('should say once that they are lost, and once that they are back when every channel is subscribed', async () => {
+				const watcher = {
+					lost: vi.fn(),
+					restored: vi.fn(),
+				}
+				service.subscribe('flush', vi.fn())
+				service.watchSubscriptions(watcher)
+				await settle()
+				expect(watcher.restored).not.toHaveBeenCalled()
+
+				listener('close')()
+				listener('close')()
+				expect(watcher.lost).toHaveBeenCalledOnce()
+
+				let subscribed = (): void => {}
+				redis.subscriber.subscribe.mockReturnValue(new Promise<number>((resolve) => {
+					subscribed = () => resolve(1)
+				}))
+				listener('ready')()
+				await settle()
+				expect(watcher.restored).not.toHaveBeenCalled()
+				subscribed()
+				await settle()
+				expect(watcher.restored).toHaveBeenCalledOnce()
+			})
+
+			it('should tell a watcher that comes after the loss', () => {
+				listener('close')()
+				const watcher = {
+					lost: vi.fn(),
+					restored: vi.fn(),
+				}
+
+				service.watchSubscriptions(watcher)
+
+				expect(watcher.lost).toHaveBeenCalledOnce()
+			})
+
+			it('should reconnect a subscriber that no longer answers, and count it as lost at once', async () => {
+				vi.useFakeTimers()
+				try {
+					await createService()
+					const watcher = {
+						lost: vi.fn(),
+						restored: vi.fn(),
+					}
+					service = await createService()
+					service.watchSubscriptions(watcher)
+
+					await vi.advanceTimersByTimeAsync(5000)
+					expect(redis.subscriber.ping).toHaveBeenCalledOnce()
+					expect(watcher.lost).not.toHaveBeenCalled()
+
+					redis.subscriber.ping.mockRejectedValue(new Error('Command timed out'))
+					await vi.advanceTimersByTimeAsync(5000)
+
+					expect(watcher.lost).toHaveBeenCalledOnce()
+					expect(redis.subscriber.disconnect).toHaveBeenCalledExactlyOnceWith(true)
+
+					await service.onModuleDestroy()
+					redis.subscriber.ping.mockClear()
+					await vi.advanceTimersByTimeAsync(10_000)
+					expect(redis.subscriber.ping).not.toHaveBeenCalled()
+				}
+				finally {
+					vi.useRealTimers()
+				}
+			})
+
+			it('should reconnect when a SUBSCRIBE fails on an open connection, or it would stay deaf', async () => {
+				const watcher = {
+					lost: vi.fn(),
+					restored: vi.fn(),
+				}
+				service.watchSubscriptions(watcher)
+				redis.subscriber.subscribe.mockRejectedValue(new Error('Command timed out'))
+
+				service.subscribe('flush', vi.fn())
+				await settle()
+
+				expect(watcher.lost).toHaveBeenCalledOnce()
+				expect(redis.subscriber.disconnect).toHaveBeenCalledExactlyOnceWith(true)
+			})
 		})
 
 		it('should route a message to the handler of its channel only', () => {

@@ -73,6 +73,7 @@ describe('middleware Configuration', () => {
 				getStats: vi.fn().mockReturnValue({ hits: 0, misses: 0, size: 0 }),
 				disconnect: vi.fn().mockResolvedValue(undefined),
 				subscribe: vi.fn(),
+				watchSubscriptions: vi.fn(),
 				publish: vi.fn().mockResolvedValue(0),
 				getClient: vi.fn().mockReturnValue(null),
 			})

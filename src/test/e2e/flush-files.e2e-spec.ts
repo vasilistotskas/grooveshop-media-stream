@@ -7,9 +7,11 @@ import { Test } from '@nestjs/testing'
 import sharp from 'sharp'
 import request from 'supertest'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { MultiLayerCacheManager } from '#microservice/Cache/services/multi-layer-cache.manager'
 import { RedisCacheService } from '#microservice/Cache/services/redis-cache.service'
 import { sourceIdPrefix, uploadSourceId } from '#microservice/common/utils/source-identity.util'
 import MediaStreamModule from '#microservice/media-stream.module'
+import { TenantDomainsService } from '#microservice/Validation/services/tenant-domains.service'
 import { S3Server } from '../helpers/s3-server.js'
 
 /**
@@ -21,6 +23,8 @@ import { S3Server } from '../helpers/s3-server.js'
 const SECRET = 'e2e-internal-secret'
 const TENANT = `e2e_flush_${process.pid}`
 const BUCKET = 'renditions'
+/** A database of its own: the flush channels are named after it, so no other process is counted. */
+const REDIS_DB = 14
 const CONTAIN = '64/64/contain/entropy/transparent/5/80.webp'
 const COVER = '32/32/cover/center/transparent/5/90.png'
 
@@ -32,6 +36,8 @@ describe('flush of single files (e2e)', () => {
 	let store: S3Server
 	/** Holds every upstream answer back until it is called. */
 	let releaseUpstream: Promise<void> | null = null
+	/** Redis's id of the connection replica B hears flushes on. */
+	let subscriberB: string
 	let photo: string
 	let other: string
 	let test = 0
@@ -43,6 +49,21 @@ describe('flush of single files (e2e)', () => {
 		const app = moduleFixture.createNestApplication()
 		await app.init()
 		return app
+	}
+
+	/** Redis's id of the one connection, but the known ones, that has subscribed to this suite's channels. */
+	async function newSubscriber(known: string[]): Promise<string> {
+		return vi.waitFor(async () => {
+			const list = String(await replicaA.get(RedisCacheService).getClient()!.client('LIST', 'TYPE', 'PUBSUB'))
+			const ids = list.split('\n')
+				.filter(line => line.includes(` db=${REDIS_DB} `) && / sub=[1-9]/.test(line))
+				.map(line => /\bid=(\d+)/.exec(line)![1])
+				.filter(id => !known.includes(id))
+			if (ids.length !== 1) {
+				throw new Error(`Expected one new subscriber, found ${ids.length}`)
+			}
+			return ids[0]
+		})
 	}
 
 	function flushFiles(app: INestApplication, files: string[]): request.Test {
@@ -99,13 +120,18 @@ describe('flush of single files (e2e)', () => {
 
 		vi.stubEnv('BACKEND_URL', `http://127.0.0.1:${address.port}`)
 		vi.stubEnv('INTERNAL_ADMIN_SECRET', SECRET)
+		vi.stubEnv('REDIS_DB', String(REDIS_DB))
 		vi.stubEnv('RENDITION_STORE_ENDPOINT', await store.listen())
 		vi.stubEnv('RENDITION_STORE_BUCKET', BUCKET)
 		vi.stubEnv('RENDITION_STORE_ACCESS_KEY_ID', 'key')
 		vi.stubEnv('RENDITION_STORE_SECRET_ACCESS_KEY', 'secret')
+		// With it the wait for a replica that never answers: 4 s.
+		vi.stubEnv('RENDITION_STORE_WRITE_TIMEOUT_MS', '1000')
 
 		replicaA = await replica()
+		const subscriberA = await newSubscriber([])
 		replicaB = await replica()
+		subscriberB = await newSubscriber([subscriberA])
 	})
 
 	beforeEach(() => {
@@ -115,7 +141,10 @@ describe('flush of single files (e2e)', () => {
 	})
 
 	afterEach(() => {
+		vi.restoreAllMocks()
 		store.failing = false
+		store.refusingDelete = false
+		store.holdPuts = null
 		releaseUpstream = null
 	})
 
@@ -153,10 +182,9 @@ describe('flush of single files (e2e)', () => {
 			flushed: true,
 			tenantSchema: TENANT,
 			files: 1,
-			broadcastReceivers: expect.any(Number),
+			broadcastReceivers: 2,
 			timestamp: expect.any(Number),
 		})
-		expect(body.broadcastReceivers).toBeGreaterThanOrEqual(2)
 		expect(storedOf(photo)).toEqual([])
 		expect(await inRedis(photo)).toEqual([])
 		// Nothing but the file itself was listed.
@@ -165,13 +193,11 @@ describe('flush of single files (e2e)', () => {
 		await image(replicaA, encoded).expect(200)
 		expect(fetches(photo)).toBe(fetched + 1)
 
-		// What the first request just stored would hide a copy the other replica
-		// kept in memory, so the replica is asked for another rendition.
-		await vi.waitFor(async () => {
-			const before = fetches(photo)
-			await image(replicaB, encoded, COVER).expect(200)
-			expect(fetches(photo)).toBe(before + 1)
-		}, { timeout: 5000 })
+		// The very first answer after the flush counts: it is what an edge that was
+		// just purged would keep. The other rendition, as the request above stored
+		// this one again.
+		await image(replicaB, encoded, COVER).expect(200)
+		expect(fetches(photo)).toBe(fetched + 2)
 
 		await image(replicaA, other).expect(200)
 		await image(replicaB, other).expect(200)
@@ -192,20 +218,67 @@ describe('flush of single files (e2e)', () => {
 		releaseUpstream = new Promise((resolve) => {
 			release = resolve
 		})
-		const making = image(maker(), encodeURIComponent(photo)).expect(200).then(() => undefined)
+		const making = image(maker(), encodeURIComponent(photo)).expect(200).then(response => response)
 		await vi.waitFor(() => expect(fetches(photo)).toBe(1))
 
-		store.calls.length = 0
 		await flushFiles(replicaA, [`uploads/${photo}`]).expect(200)
-		// Each replica lists the file once: then the other one has cleared too.
-		await vi.waitFor(() => expect(store.calls.filter(call => call.startsWith('LIST'))).toHaveLength(2))
 		release()
-		await making
+		const { headers } = await making
+
+		// Whoever purges the edge now must not find this late answer back there.
+		expect(headers['cache-control']).toBe('no-store')
 
 		expect(storedOf(photo)).toEqual([])
 		expect(await inRedis(photo)).toEqual([])
 		await image(maker(), encodeURIComponent(photo)).expect(200)
 		expect(fetches(photo)).toBe(2)
+	})
+
+	it('answers only once a slow replica has dropped its copies', async () => {
+		const encoded = encodeURIComponent(photo)
+		await image(replicaB, encoded).expect(200)
+		const manager = replicaB.get(MultiLayerCacheManager)
+		const drop = manager.invalidateSources.bind(manager)
+		vi.spyOn(manager, 'invalidateSources').mockImplementation(async (...args) => {
+			await new Promise(resolve => setTimeout(resolve, 500))
+			return drop(...args)
+		})
+
+		await flushFiles(replicaA, [`uploads/${photo}`]).expect(200)
+		await image(replicaB, encoded).expect(200)
+
+		expect(fetches(photo)).toBe(2)
+	})
+
+	it('answers 503 when a replica does not say that it dropped them', async () => {
+		vi.spyOn(replicaB.get(RedisCacheService), 'publish').mockResolvedValue(0)
+
+		const { body } = await flushFiles(replicaA, [`uploads/${photo}`]).expect(503)
+
+		expect(body).toMatchObject({ code: 'FILE_FLUSH_INCOMPLETE' })
+	}, 10_000)
+
+	it('waits for a store write the other replica had begun, and removes what it wrote even if that replica cannot', async () => {
+		let land = (): void => {}
+		store.holdPuts = new Promise((resolve) => {
+			land = resolve
+		})
+		store.refusingDelete = true
+		await image(replicaB, encodeURIComponent(photo)).expect(200)
+		let answered = false
+		const flush = flushFiles(replicaA, [`uploads/${photo}`]).expect(200).then(() => {
+			answered = true
+		})
+		await new Promise(resolve => setTimeout(resolve, 300))
+		expect(answered).toBe(false)
+		expect(storedOf(photo)).toEqual([])
+		land()
+		await flush
+
+		// It did land: the flush, not the replica that wrote it, took it away.
+		expect(store.calls.some(call => call.startsWith(`PUT ${TENANT}/${sourceIdPrefix(uploadSourceId(photo))}`))).toBe(true)
+		expect(storedOf(photo)).toEqual([])
+		expect(await inRedis(photo)).toEqual([])
 	})
 
 	it('answers the same for a file that has no copies', async () => {
@@ -278,4 +351,29 @@ describe('flush of single files (e2e)', () => {
 		expect(wrongRoot.status).toBe(400)
 		expect(wrongRoot.body).toMatchObject({ code: 'HTTP_400', message: 'files[0] is invalid. Must name a file under uploads/' })
 	})
+
+	// Last: a replica that comes back keeps nothing for the next 30 s.
+	it('serves no copy from a replica that lost its Redis subscription and missed the flush, then or later', async () => {
+		const encoded = encodeURIComponent(photo)
+		await image(replicaB, encoded).expect(200)
+		await image(replicaB, encoded, COVER).expect(200)
+		await vi.waitFor(() => expect(storedOf(photo)).toHaveLength(2))
+		const dropsMemory = vi.spyOn(replicaB.get(MultiLayerCacheManager), 'invalidateLayer')
+		const refreshesFeed = vi.spyOn(replicaB.get(TenantDomainsService), 'refresh')
+		await replicaA.get(RedisCacheService).getClient()!.client('KILL', 'ID', subscriberB)
+		await vi.waitFor(() => expect(dropsMemory).toHaveBeenCalledExactlyOnceWith('memory'))
+
+		const { body } = await flushFiles(replicaA, [`uploads/${photo}`]).expect(200)
+		expect(body.broadcastReceivers).toBe(1)
+		await image(replicaB, encoded).expect(200)
+		expect(fetches(photo)).toBe(3)
+		// ioredis reconnects after 2 s.
+		await vi.waitFor(() => expect(refreshesFeed).toHaveBeenCalled(), { timeout: 5000 })
+		await image(replicaB, encoded, COVER).expect(200)
+		expect(fetches(photo)).toBe(4)
+
+		// Back, it is counted again.
+		const again = await flushFiles(replicaA, [`uploads/${photo}`]).expect(200)
+		expect(again.body.broadcastReceivers).toBe(2)
+	}, 15_000)
 })

@@ -1,7 +1,7 @@
 import type { MetricsService } from '#microservice/Metrics/services/metrics.service'
 import { Buffer } from 'node:buffer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BREAKER_FAILURE_THRESHOLD, BREAKER_OPEN_MS, RenditionStoreService, SOURCE_SWEEP_CONCURRENCY } from '#microservice/Cache/services/rendition-store.service'
+import { BREAKER_FAILURE_THRESHOLD, BREAKER_OPEN_MS, FAILED_WRITE_GRACE_MS, RenditionStoreService, SOURCE_SWEEP_CONCURRENCY } from '#microservice/Cache/services/rendition-store.service'
 import { encodeImageEnvelope } from '#microservice/Cache/utils/image-envelope.util'
 import { RenditionStoreUnavailableError } from '#microservice/common/errors/media-stream.errors'
 import ResourceMetaData from '#microservice/HTTP/dto/resource-meta-data.dto'
@@ -415,6 +415,84 @@ describe('renditionStoreService', () => {
 
 			expect(sent.send).toHaveBeenCalledTimes(1)
 			expect(sweep.complete).toBe(true)
+		})
+	})
+
+	describe('sourceWritesLanded', () => {
+		/** Whether the promise has settled, once every microtask has run. */
+		async function settled(promise: Promise<unknown>): Promise<boolean> {
+			let done = false
+			void promise.then(() => {
+				done = true
+			})
+			await vi.advanceTimersByTimeAsync(0)
+			return done
+		}
+
+		beforeEach(() => {
+			vi.useFakeTimers()
+		})
+
+		it('resolves at once without a write of these files under way', async () => {
+			sent.send.mockImplementation(() => new Promise(() => {}))
+			const store = build()
+			void store.put('acme', 'src2_a', image()).catch(() => {})
+			void store.put('other', 'src1_a', image()).catch(() => {})
+
+			expect(await settled(store.sourceWritesLanded('acme', ['src1']))).toBe(true)
+		})
+
+		it('waits for every write of these files that is under way', async () => {
+			const answers: Array<() => void> = []
+			sent.send.mockImplementation(() => new Promise<object>(resolve => answers.push(() => resolve({}))))
+			const store = build()
+			void store.put('acme', 'src1_a', image())
+			void store.put('acme', 'src2_a', image())
+			const landed = store.sourceWritesLanded('acme', ['src1', 'src2'])
+
+			answers[0]()
+			expect(await settled(landed)).toBe(false)
+			answers[1]()
+			expect(await settled(landed)).toBe(true)
+			expect(await settled(store.sourceWritesLanded('acme', ['src1', 'src2']))).toBe(true)
+		})
+
+		it('waits a while longer for a write that failed: the store may have received it', async () => {
+			sent.send.mockRejectedValue(new Error('socket hang up'))
+			const store = build()
+			await store.put('acme', 'src1_a', image()).catch(() => {})
+			const landed = store.sourceWritesLanded('acme', ['src1'])
+
+			await vi.advanceTimersByTimeAsync(FAILED_WRITE_GRACE_MS - 1)
+			expect(await settled(landed)).toBe(false)
+			await vi.advanceTimersByTimeAsync(1)
+			expect(await settled(landed)).toBe(true)
+		})
+
+		it.each([
+			[
+				'deleteTenant',
+				(store: RenditionStoreService) => store.deleteTenant('acme'),
+			],
+			[
+				'deleteSources',
+				(store: RenditionStoreService) => store.deleteSources('acme', ['src1']),
+			],
+		])('is waited for by %s before it lists anything', async (_name, sweep) => {
+			let land = (): void => {}
+			sent.send.mockImplementationOnce(() => new Promise<object>((resolve) => {
+				land = () => resolve({})
+			})).mockResolvedValue({ Contents: [] })
+			const store = build()
+			void store.put('acme', 'src1_a', image())
+			const swept = sweep(store)
+
+			expect(await settled(swept)).toBe(false)
+			expect(sent.send).toHaveBeenCalledTimes(1)
+			land()
+
+			await expect(swept).resolves.toMatchObject({ complete: true })
+			expect(sent.send).toHaveBeenCalledTimes(2)
 		})
 	})
 

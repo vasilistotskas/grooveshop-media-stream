@@ -141,6 +141,7 @@ describe('imageStreamService', () => {
 			setup: vi.fn().mockResolvedValue(opCtx),
 			checkResourceExists: vi.fn().mockResolvedValue(false),
 			execute: vi.fn().mockResolvedValue(createProcessedImage('processed-image')),
+			flushedSince: vi.fn().mockReturnValue(false),
 			optimizeAndServeDefaultImage: vi.fn().mockResolvedValue(Buffer.from('default-image-data')),
 		} as any
 
@@ -337,6 +338,22 @@ describe('imageStreamService', () => {
 
 				expect(before.end).toHaveBeenCalledWith(Buffer.from('before'))
 				expect(after.end).toHaveBeenCalledWith(Buffer.from('after'))
+			})
+
+			// Whoever flushed the file purges the edge next, and would find the image
+			// back there if this late answer could be kept.
+			it('forbids every cache to keep an image whose original was flushed while it was made', async () => {
+				cacheOp.flushedSince.mockReturnValue(true)
+				const res = createMockResponse()
+
+				const making = isolated.processAndStream(createContext(), createRequest(), res)
+				await vi.waitFor(() => expect(cacheOp.execute).toHaveBeenCalledTimes(1))
+				release()
+				await making
+
+				expect(cacheOp.flushedSince).toHaveBeenCalledWith(opCtx)
+				expect(res.header).toHaveBeenCalledWith('Cache-Control', 'no-store')
+				expect(res.end).toHaveBeenCalledWith(Buffer.from('before'))
 			})
 
 			it('still shares in-flight work between requests of the same epoch', async () => {

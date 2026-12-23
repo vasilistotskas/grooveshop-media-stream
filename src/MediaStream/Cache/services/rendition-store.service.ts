@@ -30,6 +30,12 @@ const DELETE_BATCH_SIZE = 1000
  */
 export const SOURCE_SWEEP_CONCURRENCY = 8
 
+/**
+ * How long a write that failed here may still land: the store can have received
+ * all of it before the deadline cut the connection.
+ */
+export const FAILED_WRITE_GRACE_MS = 2000
+
 export interface StoreSweep {
 	removed: number
 	/** False when an object that was to go may still be stored: the listing or a delete failed. */
@@ -68,6 +74,8 @@ export class RenditionStoreService implements OnModuleDestroy {
 	private readonly client: S3Client | null
 	private consecutiveFailures = 0
 	private openUntil = 0
+	/** This replica's writes that can still land, with the key each writes. */
+	private readonly writes = new Map<Promise<void>, string>()
 
 	constructor(configService: ConfigService, private readonly metrics: MetricsService) {
 		this.config = configService.get<RenditionStoreConfig>('renditions.store')
@@ -139,12 +147,28 @@ export class RenditionStoreService implements OnModuleDestroy {
 	/** @throws RenditionStoreUnavailableError when the store is off, down or too slow */
 	async put(tenantSchema: string, id: string, image: ProcessedImage): Promise<void> {
 		const { data, ...rest } = image
-		await this.call('put', this.config.writeTimeoutMs, (client, abortSignal) => client.send(new PutObjectCommand({
+		const key = this.keyOf(tenantSchema, id)
+		const write = this.call('put', this.config.writeTimeoutMs, (client, abortSignal) => client.send(new PutObjectCommand({
 			Bucket: this.config.bucket,
-			Key: this.keyOf(tenantSchema, id),
+			Key: key,
 			Body: encodeImageEnvelope(rest, data),
 			ContentType: 'application/octet-stream',
 		}), { abortSignal }))
+		const landed = write.then(() => undefined, () => new Promise<void>((resolve) => {
+			setTimeout(resolve, FAILED_WRITE_GRACE_MS).unref()
+		}))
+		this.writes.set(landed, key)
+		void landed.then(() => this.writes.delete(landed))
+		await write
+	}
+
+	/**
+	 * Resolves once no write of these files that this replica has begun can still
+	 * land, at the latest after the write deadline and `FAILED_WRITE_GRACE_MS`.
+	 * Advance their epochs first, or new writes begin meanwhile.
+	 */
+	async sourceWritesLanded(tenantSchema: string, sourceIds: readonly string[]): Promise<void> {
+		await Promise.all(sourceIds.map(sourceId => this.writesLanded(this.keyOf(tenantSchema, sourceIdPrefix(sourceId)))))
 	}
 
 	/** @throws RenditionStoreUnavailableError when the store is off, down or too slow: "unknown" is not "absent" */
@@ -212,13 +236,15 @@ export class RenditionStoreService implements OnModuleDestroy {
 	}
 
 	/**
-	 * List a prefix page by page and delete each page, adding to `sweep`.
+	 * Wait for this replica's own writes under a prefix, then list it page by page
+	 * and delete each page, adding to `sweep`.
 	 * @throws RenditionStoreUnavailableError when a call fails; an object the store would not delete is recorded instead
 	 */
 	private async deletePrefix(prefix: string, sweep: StoreSweep): Promise<void> {
 		if (!this.client) {
 			return
 		}
+		await this.writesLanded(prefix)
 		let continuationToken: string | undefined
 		do {
 			const page = await this.call('list', this.config.writeTimeoutMs, (client, abortSignal) => client.send(new ListObjectsV2Command({
@@ -248,6 +274,10 @@ export class RenditionStoreService implements OnModuleDestroy {
 				? page.NextContinuationToken
 				: undefined
 		} while (continuationToken)
+	}
+
+	private async writesLanded(prefix: string): Promise<void> {
+		await Promise.all(this.writes.entries().filter(([, key]) => key.startsWith(prefix)).map(([landed]) => landed))
 	}
 
 	private keyOf(tenantSchema: string, id: string): string {

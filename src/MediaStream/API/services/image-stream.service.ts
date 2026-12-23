@@ -90,7 +90,7 @@ export class ImageStreamService {
 					if (log) {
 						log.cache = opCtx.cacheTier ?? undefined
 					}
-					this.send(res, opCtx.cached)
+					this.send(res, opCtx.cached, true)
 					return
 				}
 			}
@@ -110,7 +110,10 @@ export class ImageStreamService {
 				log.cache = 'miss'
 				log.coalesced = leads ? undefined : true
 			}
-			this.send(res, await shared)
+			const image = await shared
+			// Made from an original that was flushed meanwhile: this visitor gets it,
+			// but whoever purges the edge after the flush must not find it back there.
+			this.send(res, image, !this.cacheImageResourceOperation.flushedSince(opCtx))
 		}
 		catch (error: unknown) {
 			await this.handleStreamError(error, request, res, correlationId)
@@ -148,8 +151,8 @@ export class ImageStreamService {
 		CorrelatedLogger.debug('Sent 304 Not Modified response', ImageStreamService.name)
 	}
 
-	/** Write the caching/validation headers and the image bytes. */
-	private send(res: Response, { data, metadata }: ProcessedImage): void {
+	/** Write the caching/validation headers and the image bytes; `cacheable` false tells every cache on the way not to keep it. */
+	private send(res: Response, { data, metadata }: ProcessedImage, cacheable: boolean): void {
 		const publicTTL = metadata.publicTTL || 0
 		const log = currentImageRequest()
 		if (log) {
@@ -160,8 +163,12 @@ export class ImageStreamService {
 
 		res
 			.header('Content-Length', String(data.length))
-			.header('Cache-Control', buildCacheControl(publicTTL))
-			.header('Expires', new Date(Date.now() + publicTTL).toUTCString())
+			.header('Cache-Control', cacheable
+				? buildCacheControl(publicTTL)
+				: 'no-store')
+			.header('Expires', new Date(Date.now() + (cacheable
+				? publicTTL
+				: 0)).toUTCString())
 			.header('ETag', etagFor(metadata))
 			.header('Last-Modified', formatLastModified(metadata.dateCreated))
 			.header('X-Content-Type-Options', 'nosniff')

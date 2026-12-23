@@ -564,15 +564,15 @@ describe('cacheImageResourceOperation', () => {
 		})
 
 		it('counts a flush of the request\'s own file, and of no other', async () => {
-			epochs.advanceSource('public', sourceIdOf('https://example.com/other.jpg'))
+			epochs.holdSource('public', sourceIdOf('https://example.com/other.jpg'))
 			expect((await operation.setup(request)).flushEpoch).toBe(0)
 
-			epochs.advanceSource('public', sourceIdOf(request.resourceTarget))
+			epochs.holdSource('public', sourceIdOf(request.resourceTarget))
 			expect((await operation.setup(request)).flushEpoch).toBe(1)
 		})
 
 		it('does not cache a result of a file that was flushed while it was made', async () => {
-			epochs.advanceSource('public', sourceIdOf(request.resourceTarget))
+			epochs.holdSource('public', sourceIdOf(request.resourceTarget))
 
 			await expect(operation.execute(ctx)).resolves.toMatchObject({ data: processedBuffer })
 
@@ -581,7 +581,7 @@ describe('cacheImageResourceOperation', () => {
 		})
 
 		it('caches a result as usual when another file of the tenant was flushed while it was made', async () => {
-			epochs.advanceSource('public', sourceIdOf('https://example.com/other.jpg'))
+			epochs.holdSource('public', sourceIdOf('https://example.com/other.jpg'))
 
 			await operation.execute(ctx)
 
@@ -591,7 +591,7 @@ describe('cacheImageResourceOperation', () => {
 
 		it('removes what it stored when its file is flushed during the store write', async () => {
 			store.put.mockImplementation(async () => {
-				epochs.advanceSource('public', sourceIdOf(request.resourceTarget))
+				epochs.holdSource('public', sourceIdOf(request.resourceTarget))
 			})
 
 			await operation.execute(ctx)
@@ -599,6 +599,66 @@ describe('cacheImageResourceOperation', () => {
 			await expect(ctx.stored).resolves.toBe(false)
 			expect(cacheManager.delete).toHaveBeenCalledWith('image:public', RESOURCE_ID)
 			expect(store.delete).toHaveBeenCalledWith('public', RESOURCE_ID)
+		})
+
+		// A flush waits for the store writes under way: one begun after it would be missed.
+		it('begins no store write once a flush has landed, not even during the layered write', async () => {
+			cacheManager.set.mockImplementation(async () => {
+				epochs.holdSource('public', sourceIdOf(request.resourceTarget))
+			})
+
+			await operation.execute(ctx)
+
+			expect(store.put).not.toHaveBeenCalled()
+			expect(cacheManager.delete).toHaveBeenCalledWith('image:public', RESOURCE_ID)
+		})
+
+		it('reads a held file from no tier, and any other as usual', async () => {
+			epochs.holdSource('public', sourceIdOf(request.resourceTarget))
+			const other = await operation.setup(new CacheImageRequest({ resourceTarget: 'https://example.com/other.jpg', resizeOptions: request.resizeOptions }))
+
+			await expect(operation.checkResourceExists(await operation.setup(request))).resolves.toBe(false)
+			expect(cacheManager.lookup).not.toHaveBeenCalled()
+			expect(store.get).not.toHaveBeenCalled()
+
+			await operation.checkResourceExists(other)
+			expect(cacheManager.lookup).toHaveBeenCalledOnce()
+			expect(store.get).toHaveBeenCalledOnce()
+		})
+
+		it('does not hand out a layered copy that a flush overtook while it was read', async () => {
+			cacheManager.lookup.mockImplementation(async () => {
+				epochs.holdSource('public', sourceIdOf(request.resourceTarget))
+				return {
+					value: {
+						data: Buffer.from('cached-data'),
+						metadata: metadata(),
+					},
+					layer: 'redis',
+				} as any
+			})
+
+			await expect(operation.checkResourceExists(ctx)).resolves.toBe(false)
+
+			expect(ctx.cached).toBeNull()
+			expect(store.get).not.toHaveBeenCalled()
+		})
+
+		it('serves but keeps nothing while a flush can be missed', async () => {
+			epochs.stopHearing()
+			ctx = await operation.setup(request)
+			store.get.mockResolvedValue({
+				data: Buffer.from('stored-data'),
+				metadata: metadata(),
+			})
+
+			await expect(operation.checkResourceExists(ctx)).resolves.toBe(true)
+			expect(cacheManager.set).not.toHaveBeenCalled()
+
+			await expect(operation.execute(ctx)).resolves.toMatchObject({ data: processedBuffer })
+			expect(cacheManager.set).not.toHaveBeenCalled()
+			expect(store.put).not.toHaveBeenCalled()
+			expect(operation.flushedSince(ctx)).toBe(false)
 		})
 
 		it('still serves a result built across a flush, but does not cache it', async () => {
@@ -676,7 +736,7 @@ describe('cacheImageResourceOperation', () => {
 			await expect(operation.execute(ctx)).resolves.toMatchObject({ data: processedBuffer })
 		})
 
-		it('does not backfill the layered cache from a store read that a flush overtook', async () => {
+		it('neither serves nor backfills from a store read that a flush overtook', async () => {
 			store.get.mockImplementation(async () => {
 				epochs.advanceTenant('public')
 				return {
@@ -685,8 +745,9 @@ describe('cacheImageResourceOperation', () => {
 				}
 			})
 
-			await expect(operation.checkResourceExists(ctx)).resolves.toBe(true)
+			await expect(operation.checkResourceExists(ctx)).resolves.toBe(false)
 
+			expect(ctx.cached).toBeNull()
 			expect(cacheManager.set).not.toHaveBeenCalled()
 		})
 

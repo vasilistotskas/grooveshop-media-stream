@@ -146,14 +146,23 @@ export default class CacheImageResourceOperation {
 	/**
 	 * Whether a valid copy exists: one layered cache lookup (the manager records
 	 * that tier's metrics), then the rendition store. A store that is off, down
-	 * or slow is a miss. On a hit `ctx.cached` and `ctx.metaData` hold the copy.
+	 * or slow is a miss, and so is a copy of a file that was just flushed: a tier
+	 * may still hold it, or have held it when it was read. On a hit `ctx.cached`
+	 * and `ctx.metaData` hold the copy.
 	 */
 	async checkResourceExists(ctx: OperationContext): Promise<boolean> {
+		if (this.tenantCacheEpochs.isHeld(ctx.request.tenantSchema, ctx.sourceId)) {
+			return false
+		}
 		PerformanceTracker.startPhase('resource_exists_check')
 		const namespace = imageNamespace(ctx.request.tenantSchema)
 
 		try {
-			const lookup = await this.cacheManager.lookup<ProcessedImage>(namespace, ctx.id, () => this.flushedSince(ctx))
+			const lookup = await this.cacheManager.lookup<ProcessedImage>(namespace, ctx.id, () => !this.mayKeep(ctx))
+			if (this.flushedSince(ctx)) {
+				PerformanceTracker.endPhase('resource_exists_check')
+				return false
+			}
 			if (lookup) {
 				const cached = lookup.value
 				if (typeof cached.metadata?.dateCreated !== 'number') {
@@ -176,7 +185,7 @@ export default class CacheImageResourceOperation {
 
 			const stored = await this.renditionStore.get(ctx.request.tenantSchema, ctx.id)
 			PerformanceTracker.endPhase('resource_exists_check')
-			if (!stored || typeof stored.metadata?.dateCreated !== 'number' || stored.metadata.version !== resourceMetaVersion || !this.isFresh(stored.metadata)) {
+			if (!stored || typeof stored.metadata?.dateCreated !== 'number' || stored.metadata.version !== resourceMetaVersion || !this.isFresh(stored.metadata) || this.flushedSince(ctx)) {
 				return false
 			}
 
@@ -184,7 +193,7 @@ export default class CacheImageResourceOperation {
 			ctx.metaData = stored.metadata
 			ctx.cacheTier = 'store'
 			// Awaiting here would block the response on a Redis/memory write on every store hit
-			if (!this.flushedSince(ctx)) {
+			if (this.mayKeep(ctx)) {
 				this.cacheManager.set(namespace, ctx.id, stored, this.privateTtl)
 					.then(() => this.discardIfFlushed(ctx))
 					.catch((error: unknown) => {
@@ -257,18 +266,24 @@ export default class CacheImageResourceOperation {
 	}
 
 	/** Whether a flush of this request's tenant or source landed after the request started. */
-	private flushedSince(ctx: OperationContext): boolean {
+	flushedSince(ctx: OperationContext): boolean {
 		return this.tenantCacheEpochs.flushedSince(ctx.request.tenantSchema, ctx.sourceId, ctx.flushEpoch)
 	}
 
+	/** Whether this request's result may go into a cache, or stay in one. */
+	private mayKeep(ctx: OperationContext): boolean {
+		return this.tenantCacheEpochs.mayKeep(ctx.request.tenantSchema, ctx.sourceId, ctx.flushEpoch)
+	}
+
 	/**
-	 * Remove what this request cached if a flush landed while it was writing.
+	 * Remove what this request cached if a flush landed, or could have been
+	 * missed, while it was writing.
 	 * The flush advances the epoch before it clears anything, so a write that
 	 * finishes after the clear is caught here and one that finished before it
 	 * is removed by the clear itself. A copy that is already gone is expected.
 	 */
 	private async discardIfFlushed(ctx: OperationContext): Promise<void> {
-		if (!this.flushedSince(ctx)) {
+		if (this.mayKeep(ctx)) {
 			return
 		}
 		CorrelatedLogger.debug(`Flushed while ${ctx.id} was being cached, discarding the copy`, CacheImageResourceOperation.name)
@@ -314,25 +329,28 @@ export default class CacheImageResourceOperation {
 	/**
 	 * Cache a processed result in the layered cache and the rendition store.
 	 * Skipped when a flush of the tenant or the source landed since the request
-	 * started (the result was built from data the flush meant to drop; this
-	 * request still serves it), and undone when one lands during the write. The
+	 * started, or could have been missed (the result was built from data the
+	 * flush meant to drop; this request still serves it), and undone when one
+	 * lands during the write. No store write begins once a flush has landed, so a
+	 * flush that waited for the ones under way has waited for all of them. The
 	 * layered write is awaited and skipped for a store-only result
 	 * (`OperationContext.storeOnly`); the store write is not awaited (see
 	 * `OperationContext.stored`).
 	 */
 	private async persist(ctx: OperationContext, processed: ProcessedImage): Promise<void> {
-		if (this.flushedSince(ctx)) {
+		if (!this.mayKeep(ctx)) {
 			CorrelatedLogger.debug(`Flushed while ${ctx.id} was processing, not caching the result`, CacheImageResourceOperation.name)
 			return
 		}
 
 		if (!ctx.storeOnly) {
 			await this.cacheManager.set(imageNamespace(ctx.request.tenantSchema), ctx.id, processed, this.privateTtl)
+			if (!this.mayKeep(ctx)) {
+				await this.discardIfFlushed(ctx)
+				return
+			}
 		}
 		ctx.stored = this.writeToStore(ctx, processed)
-		if (this.flushedSince(ctx)) {
-			await this.discardIfFlushed(ctx)
-		}
 	}
 
 	/** The store write: true when it landed and survived any flush, false when the store refused it (counted, the image is served uncached). Never rejects. */
@@ -345,7 +363,7 @@ export default class CacheImageResourceOperation {
 			this.metricsService.recordError('cache_persist', 'write')
 			return false
 		}
-		if (this.flushedSince(ctx)) {
+		if (!this.mayKeep(ctx)) {
 			await this.discardIfFlushed(ctx)
 			return false
 		}

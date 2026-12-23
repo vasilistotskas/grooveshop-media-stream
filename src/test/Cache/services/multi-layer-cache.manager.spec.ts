@@ -20,6 +20,7 @@ function createMockLayer(name: string, priority: number): MockedObject<CacheLaye
 		delete: vi.fn().mockResolvedValue(undefined),
 		exists: vi.fn().mockResolvedValue(false),
 		deleteByPrefixes: vi.fn().mockResolvedValue(0),
+		getTtl: vi.fn().mockResolvedValue(-1),
 		clear: vi.fn().mockResolvedValue(undefined),
 		getStats: vi.fn().mockResolvedValue({
 			hits: 0,
@@ -181,6 +182,21 @@ describe('multiLayerCacheManager Unit', () => {
 			expect(mockMemoryLayer.delete).toHaveBeenCalledWith('image:key1')
 		})
 
+		it('does not backfill when the caller became stale while the TTL was read', async () => {
+			let stale = false
+			mockMemoryLayer.get.mockResolvedValue(null)
+			mockRedisLayer.get.mockResolvedValue({ data: 'value' })
+			mockRedisLayer.getTtl.mockImplementation(async () => {
+				stale = true
+				return 60
+			})
+
+			await manager.lookup('image', 'key1', () => stale)
+			await new Promise(resolve => setImmediate(resolve))
+
+			expect(mockMemoryLayer.set).not.toHaveBeenCalled()
+		})
+
 		it('keeps a backfill when the caller is not stale', async () => {
 			mockMemoryLayer.get.mockResolvedValue(null)
 			mockRedisLayer.get.mockResolvedValue({ data: 'from-redis' })
@@ -340,6 +356,15 @@ describe('multiLayerCacheManager Unit', () => {
 			mockRedisLayer.deleteByPrefixes.mockRejectedValue(new Error('Redis not connected'))
 
 			await expect(manager.invalidateSources('image:acme', ['src1'], 'redis')).rejects.toThrow('Redis not connected')
+		})
+	})
+
+	describe('invalidateLayer', () => {
+		it('clears every image of every tenant in the named layer only', async () => {
+			await manager.invalidateLayer('memory')
+
+			expect(mockMemoryLayer.deleteByPrefixes).toHaveBeenCalledExactlyOnceWith(['image:'])
+			expect(mockRedisLayer.deleteByPrefixes).not.toHaveBeenCalled()
 		})
 	})
 

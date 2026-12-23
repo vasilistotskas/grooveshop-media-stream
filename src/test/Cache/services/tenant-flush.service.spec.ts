@@ -1,10 +1,10 @@
 import type { MockedObject } from 'vitest'
 import type { MultiLayerCacheManager } from '#microservice/Cache/services/multi-layer-cache.manager'
-import type { RedisCacheService } from '#microservice/Cache/services/redis-cache.service'
+import type { RedisCacheService, SubscriptionListener } from '#microservice/Cache/services/redis-cache.service'
 import type { RenditionStoreService } from '#microservice/Cache/services/rendition-store.service'
 import type { TenantDomainsService } from '#microservice/Validation/services/tenant-domains.service'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { TenantCacheEpochs } from '#microservice/Cache/services/tenant-cache-epochs.service'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { FILE_HOLD_MS, TenantCacheEpochs } from '#microservice/Cache/services/tenant-cache-epochs.service'
 import { TenantFlushService } from '#microservice/Cache/services/tenant-flush.service'
 import { FileFlushIncompleteError, TenantFlushIncompleteError } from '#microservice/common/errors/media-stream.errors'
 import { uploadSourceId } from '#microservice/common/utils/source-identity.util'
@@ -16,10 +16,14 @@ type Handler = (message: string) => void
 
 const TENANT_CHANNEL = 'mediastream:tenant-flush:2'
 const FILE_CHANNEL = 'mediastream:file-flush:2'
+const ACK_CHANNEL = 'mediastream:file-flush-ack:2'
 /** An upload of the store, and another nobody flushes. */
 const PHOTO = 'users/a.png'
 const PHOTO_ID = uploadSourceId(PHOTO)
 const OTHER_ID = uploadSourceId('users/b.png')
+/** The store's write deadline under test; with the grace and the margin, how long acknowledgements are awaited. */
+const WRITE_TIMEOUT_MS = 400
+const ACK_TIMEOUT_MS = WRITE_TIMEOUT_MS + 2000 + 1000
 
 describe('tenantFlushService', () => {
 	let service: TenantFlushService
@@ -29,6 +33,7 @@ describe('tenantFlushService', () => {
 	let store: MockedObject<RenditionStoreService>
 	let tenantFeed: MockedObject<TenantDomainsService>
 	let handlers: Map<string, Handler>
+	let subscriptions: SubscriptionListener
 	/** Every tier clear, in order, with the tenant's epoch at that moment. */
 	let clears: string[]
 
@@ -52,6 +57,9 @@ describe('tenantFlushService', () => {
 			subscribe: vi.fn((channel: string, handler: Handler) => {
 				handlers.set(channel, handler)
 			}),
+			watchSubscriptions: vi.fn((listener: SubscriptionListener) => {
+				subscriptions = listener
+			}),
 			publish: vi.fn().mockResolvedValue(2),
 		} as unknown as MockedObject<RedisCacheService>
 		cacheManager = {
@@ -59,19 +67,23 @@ describe('tenantFlushService', () => {
 				clears.push(`${layer}@${epochs.current(namespace.split(':')[1], PHOTO_ID)}`)
 				return 1
 			}),
-			invalidateSources: vi.fn(async (namespace: string, _sourceIds: string[], layer: string) => {
-				clears.push(`${layer}@${epochs.current(namespace.split(':')[1], PHOTO_ID)}`)
+			invalidateSources: vi.fn(async (_namespace: string, _sourceIds: string[], layer: string) => {
+				clears.push(`${layer}@${epochs.current('acme', PHOTO_ID)}`)
 				return 1
 			}),
+			invalidateLayer: vi.fn(async () => 1),
 		} as unknown as MockedObject<MultiLayerCacheManager>
 		store = {
 			deleteTenant: vi.fn(async (schema: string) => {
 				clears.push(`store@${epochs.current(schema, PHOTO_ID)}`)
 				return { removed: 1, errors: [], complete: true }
 			}),
-			deleteSources: vi.fn(async (schema: string) => {
-				clears.push(`store@${epochs.current(schema, PHOTO_ID)}`)
+			deleteSources: vi.fn(async () => {
+				clears.push('store')
 				return { removed: 1, errors: [], complete: true }
+			}),
+			sourceWritesLanded: vi.fn(async () => {
+				clears.push('own writes landed')
 			}),
 		} as unknown as MockedObject<RenditionStoreService>
 		tenantFeed = {
@@ -82,7 +94,7 @@ describe('tenantFlushService', () => {
 		} as unknown as MockedObject<TenantDomainsService>
 
 		service = new TenantFlushService(
-			createConfigServiceMock({ 'cache.redis.db': 2 }),
+			createConfigServiceMock({ 'cache.redis.db': 2, 'renditions.store.writeTimeoutMs': WRITE_TIMEOUT_MS }),
 			redis,
 			cacheManager,
 			epochs,
@@ -93,10 +105,10 @@ describe('tenantFlushService', () => {
 	})
 
 	describe('subscription', () => {
-		it('subscribes to one channel per kind of flush, scoped to the configured Redis database', () => {
+		it('subscribes to channels scoped to the configured Redis database', () => {
 			expect([
 				...handlers.keys(),
-			]).toEqual([TENANT_CHANNEL, FILE_CHANNEL])
+			]).toEqual([TENANT_CHANNEL, FILE_CHANNEL, ACK_CHANNEL])
 		})
 	})
 
@@ -239,24 +251,118 @@ describe('tenantFlushService', () => {
 		})
 	})
 
-	describe('flushFiles', () => {
-		it('clears the files from the store, then Redis, then memory, advancing the epoch before each tier, and leaves the tenant feed alone', async () => {
-			await service.flushFiles('acme', [PHOTO])
-
-			expect(clears).toEqual(['store@1', 'redis@2', 'memory@3'])
-			expect(store.deleteSources).toHaveBeenCalledExactlyOnceWith('acme', [PHOTO_ID])
-			expect(cacheManager.invalidateSources).toHaveBeenCalledWith('image:acme', [PHOTO_ID], 'redis')
-			expect(cacheManager.invalidateSources).toHaveBeenCalledWith('image:acme', [PHOTO_ID], 'memory')
-			expect(store.deleteTenant).not.toHaveBeenCalled()
-			expect(cacheManager.invalidateNamespace).not.toHaveBeenCalled()
+	describe('lost subscriptions', () => {
+		beforeEach(() => {
+			vi.useFakeTimers()
 		})
 
-		it('advances the epoch of the files it clears, of no other file and of no other tenant', async () => {
+		afterEach(() => {
+			vi.useRealTimers()
+		})
+
+		/** Whether a result begun now would be kept. */
+		function keeps(): boolean {
+			return epochs.mayKeep('acme', PHOTO_ID, epochs.current('acme', PHOTO_ID))
+		}
+
+		it('drops the whole memory tier and keeps nothing until the channels were back for one hold', () => {
+			subscriptions.lost()
+
+			expect(cacheManager.invalidateLayer).toHaveBeenCalledExactlyOnceWith('memory')
+			expect(keeps()).toBe(false)
+
+			subscriptions.restored()
+			// A flush sent just before the return did not count this replica.
+			vi.advanceTimersByTime(FILE_HOLD_MS - 1)
+			expect(keeps()).toBe(false)
+
+			vi.advanceTimersByTime(1)
+			expect(keeps()).toBe(true)
+		})
+
+		it('starts over when the channels are lost again meanwhile', () => {
+			subscriptions.lost()
+			subscriptions.restored()
+			vi.advanceTimersByTime(FILE_HOLD_MS - 1)
+			subscriptions.lost()
+
+			vi.advanceTimersByTime(FILE_HOLD_MS)
+
+			expect(keeps()).toBe(false)
+		})
+
+		it('re-reads the tenant feed once the channels are back: a suspension may have been missed', () => {
+			subscriptions.lost()
+			expect(tenantFeed.refresh).not.toHaveBeenCalled()
+
+			subscriptions.restored()
+
+			expect(tenantFeed.refresh).toHaveBeenCalledOnce()
+		})
+	})
+
+	describe('flushFiles', () => {
+		/** The replicas that answer the broadcast besides this one, and what they do first. */
+		let peers: Array<() => Promise<void>>
+
+		beforeEach(() => {
+			peers = [
+				async () => {},
+			]
+			redis.publish.mockImplementation(async (channel: string, message: string) => {
+				if (channel === FILE_CHANNEL) {
+					const { flushId } = JSON.parse(message)
+					handlers.get(FILE_CHANNEL)!(message)
+					peers.forEach((first, index) => {
+						void first().then(() => {
+							clears.push('peer acknowledged')
+							handlers.get(ACK_CHANNEL)!(JSON.stringify({ flushId, replica: `peer-${index}` }))
+						})
+					})
+					return 1 + peers.length
+				}
+				handlers.get(channel)!(message)
+				return 1 + peers.length
+			})
+		})
+
+		afterEach(() => {
+			vi.useRealTimers()
+		})
+
+		it('clears the shared tiers only once every replica holds the files, and leaves the tenant feed alone', async () => {
+			let release = (): void => {}
+			peers = [
+				() => new Promise((resolve) => {
+					release = resolve
+				}),
+			]
+
+			const flush = service.flushFiles('acme', [PHOTO])
+			await new Promise(resolve => setTimeout(resolve, 20))
+			// This replica dropped its own copies; the other one has not answered.
+			expect(clears).toEqual(['memory@1', 'own writes landed'])
+			release()
+
+			await expect(flush).resolves.toEqual({ files: 1, broadcastReceivers: 2 })
+			expect(clears).toEqual([
+				'memory@1',
+				'own writes landed',
+				'peer acknowledged',
+				'store',
+				'redis@1',
+			])
+			expect(store.deleteSources).toHaveBeenCalledExactlyOnceWith('acme', [PHOTO_ID])
+			expect(cacheManager.invalidateSources).toHaveBeenCalledWith('image:acme', [PHOTO_ID], 'redis')
+			expect(tenantFeed.refresh).not.toHaveBeenCalled()
+		})
+
+		it('holds the files it clears, no other file and no other tenant', async () => {
 			await service.flushFiles('acme', [PHOTO])
 
-			expect(epochs.current('acme', PHOTO_ID)).toBe(3)
-			expect(epochs.current('acme', OTHER_ID)).toBe(0)
-			expect(epochs.current('other', PHOTO_ID)).toBe(0)
+			expect(epochs.isHeld('acme', PHOTO_ID)).toBe(true)
+			expect(epochs.isHeld('acme', OTHER_ID)).toBe(false)
+			expect(epochs.isHeld('other', PHOTO_ID)).toBe(false)
 		})
 
 		it('counts a file named twice, or spelled two ways, once', async () => {
@@ -266,24 +372,15 @@ describe('tenantFlushService', () => {
 			expect(store.deleteSources).toHaveBeenCalledExactlyOnceWith('acme', [PHOTO_ID, OTHER_ID])
 		})
 
-		it('tells the other replicas while it clears, its own writes already fenced, and names no file to Redis', async () => {
-			let epochAtPublish = 0
-			let clearedAtPublish: string[] = []
-			redis.publish.mockImplementation(async () => {
-				epochAtPublish = epochs.current('acme', PHOTO_ID)
-				clearedAtPublish = clears.filter(tier => tier.startsWith('memory'))
-				return 2
-			})
-
+		it('names no file to Redis', async () => {
 			await service.flushFiles('acme', [PHOTO])
 
-			expect(epochAtPublish).toBe(1)
-			expect(clearedAtPublish).toEqual([])
-			expect(redis.publish).toHaveBeenCalledExactlyOnceWith(FILE_CHANNEL, expect.any(String))
-			expect(publishedMessage()).toEqual({
+			const [channel, message] = redis.publish.mock.calls[0]
+			expect(channel).toBe(FILE_CHANNEL)
+			expect(JSON.parse(message)).toEqual({
 				tenantSchema: 'acme',
-				origin: expect.any(String),
 				sourceIds: [PHOTO_ID],
+				flushId: expect.any(String),
 			})
 		})
 
@@ -294,29 +391,87 @@ describe('tenantFlushService', () => {
 			await expect(service.flushFiles('acme', [PHOTO])).resolves.toEqual({ files: 1, broadcastReceivers: 2 })
 		})
 
-		it('fails with 503 when a tier could not be cleared, after clearing the rest and broadcasting', async () => {
+		async function failure(flush: Promise<unknown>): Promise<FileFlushIncompleteError> {
+			const error = await flush.catch((caught: unknown) => caught)
+			expect(error).toBeInstanceOf(FileFlushIncompleteError)
+			expect((error as FileFlushIncompleteError).status).toBe(503)
+			return error as FileFlushIncompleteError
+		}
+
+		it('fails with 503 at the deadline when a replica never acknowledges, after clearing the shared tiers', async () => {
+			vi.useFakeTimers()
+			peers = [
+				async () => {},
+				() => new Promise(() => {}),
+			]
+
+			const flush = failure(service.flushFiles('acme', [PHOTO]))
+			await vi.advanceTimersByTimeAsync(ACK_TIMEOUT_MS - 1)
+			expect(clears).not.toContain('store')
+			await vi.advanceTimersByTimeAsync(1)
+
+			expect((await flush).context).toEqual({
+				tenantSchema: 'acme',
+				files: 1,
+				failures: [`broadcast: 2 of 3 replica(s) acknowledged it within ${ACK_TIMEOUT_MS} ms`],
+				broadcastReceivers: 3,
+			})
+			expect(clears.slice(-2)).toEqual(['store', 'redis@1'])
+		})
+
+		it('counts each replica once, and no acknowledgement of another flush', async () => {
+			vi.useFakeTimers()
+			peers = [
+				() => new Promise(() => {}),
+			]
+			const flush = failure(service.flushFiles('acme', [PHOTO]))
+			await vi.advanceTimersByTimeAsync(0)
+			const acknowledgements = redis.publish.mock.calls.filter(([channel]) => channel === ACK_CHANNEL)
+			expect(acknowledgements).toHaveLength(1)
+
+			handlers.get(ACK_CHANNEL)!(acknowledgements[0][1])
+			handlers.get(ACK_CHANNEL)!(JSON.stringify({ flushId: 'another', replica: 'peer-0' }))
+			await vi.advanceTimersByTimeAsync(ACK_TIMEOUT_MS)
+
+			expect((await flush).context).toMatchObject({
+				failures: [
+					expect.stringContaining('1 of 2 replica(s)'),
+				],
+			})
+		})
+
+		it('fails with 503 when a shared tier could not be cleared, and names both', async () => {
 			store.deleteSources.mockResolvedValue({
 				removed: 0,
 				errors: ['acme/x: AccessDenied'],
 				complete: false,
 			})
-
-			const error = await service.flushFiles('acme', [PHOTO]).catch((caught: unknown) => caught)
-
-			expect(error).toBeInstanceOf(FileFlushIncompleteError)
-			expect((error as FileFlushIncompleteError).status).toBe(503)
-			expect((error as FileFlushIncompleteError).context).toEqual({
-				tenantSchema: 'acme',
-				files: 1,
-				failures: ['store: acme/x: AccessDenied'],
-				broadcastReceivers: 2,
+			cacheManager.invalidateSources.mockImplementation(async (_namespace: string, _sourceIds: readonly string[], layer: string) => {
+				if (layer === 'redis') {
+					throw new Error('Redis not connected')
+				}
+				return 0
 			})
-			expect(clears).toEqual(['redis@2', 'memory@3'])
-			expect(redis.publish).toHaveBeenCalledOnce()
+
+			expect((await failure(service.flushFiles('acme', [PHOTO]))).context).toMatchObject({
+				failures: ['redis: Redis not connected', 'store: acme/x: AccessDenied'],
+			})
 		})
 
-		// The caller purges the edge once it is answered, so a replica that was not
-		// told would hand the photo straight back.
+		it('fails with 503 when the shared tiers were not clean before a hold could end', async () => {
+			vi.useFakeTimers()
+			store.deleteSources.mockImplementation(async () => {
+				vi.advanceTimersByTime(FILE_HOLD_MS)
+				return { removed: 1, errors: [], complete: true }
+			})
+
+			expect((await failure(service.flushFiles('acme', [PHOTO]))).context).toMatchObject({
+				failures: [
+					expect.stringContaining('hold'),
+				],
+			})
+		})
+
 		it.each([
 			[
 				'reached nobody',
@@ -326,86 +481,98 @@ describe('tenantFlushService', () => {
 				'failed',
 				() => redis.publish.mockRejectedValue(new Error('READONLY')),
 			],
-		])('fails with 503 when the broadcast %s', async (_name, arrange) => {
+		])('fails with 503 at once when the broadcast %s, after clearing the shared tiers', async (_name, arrange) => {
 			arrange()
 
-			const error = await service.flushFiles('acme', [PHOTO]).catch((caught: unknown) => caught)
-
-			expect(error).toBeInstanceOf(FileFlushIncompleteError)
-			expect((error as FileFlushIncompleteError).context).toMatchObject({
-				failures: [
-					expect.stringContaining('broadcast'),
-				],
+			expect((await failure(service.flushFiles('acme', [PHOTO]))).context).toMatchObject({
+				failures: ['broadcast: no replica received it'],
 				broadcastReceivers: 0,
 			})
-			expect(clears).toEqual(['store@1', 'redis@2', 'memory@3'])
+			expect(clears).toEqual(['store', 'redis@0'])
 		})
 	})
 
-	describe('peer broadcasts of files', () => {
-		const PEER = 'another-replica'
+	describe('file flushes of another replica', () => {
+		const FLUSH = {
+			tenantSchema: 'acme',
+			sourceIds: [PHOTO_ID],
+			flushId: 'flush-1',
+		}
 
-		it('clears the files like the replica that took the request, and does not broadcast again', async () => {
-			await deliver({
-				tenantSchema: 'acme',
-				origin: PEER,
-				sourceIds: [PHOTO_ID],
-			}, FILE_CHANNEL)
+		it('holds the files, drops them from memory, waits for its own writes and only then acknowledges', async () => {
+			let landed = (): void => {}
+			store.sourceWritesLanded.mockImplementation(() => new Promise((resolve) => {
+				landed = resolve
+			}))
 
-			expect(clears).toEqual(['store@1', 'redis@2', 'memory@3'])
-			expect(store.deleteSources).toHaveBeenCalledExactlyOnceWith('acme', [PHOTO_ID])
-			expect(epochs.current('acme', OTHER_ID)).toBe(0)
+			await deliver(FLUSH, FILE_CHANNEL)
+
+			expect(epochs.isHeld('acme', PHOTO_ID)).toBe(true)
+			expect(cacheManager.invalidateSources).toHaveBeenCalledExactlyOnceWith('image:acme', [PHOTO_ID], 'memory')
+			expect(store.sourceWritesLanded).toHaveBeenCalledExactlyOnceWith('acme', [PHOTO_ID])
 			expect(redis.publish).not.toHaveBeenCalled()
+
+			landed()
+			await new Promise(resolve => setImmediate(resolve))
+
+			expect(redis.publish).toHaveBeenCalledExactlyOnceWith(ACK_CHANNEL, expect.any(String))
+			expect(JSON.parse(redis.publish.mock.calls[0][1])).toEqual({
+				flushId: 'flush-1',
+				replica: expect.any(String),
+			})
+			// The replica that took the flush clears the shared tiers.
+			expect(store.deleteSources).not.toHaveBeenCalled()
 		})
 
-		it('ignores its own broadcast', async () => {
-			await service.flushFiles('acme', [PHOTO])
-			const own = publishedMessage()
-			clears = []
+		it('does not acknowledge what it could not drop from memory', async () => {
+			const error = vi.spyOn(CorrelatedLogger, 'error').mockImplementation(() => {})
+			cacheManager.invalidateSources.mockRejectedValue(new Error('boom'))
 
-			await deliver(own, FILE_CHANNEL)
+			await deliver(FLUSH, FILE_CHANNEL)
 
-			expect(clears).toEqual([])
+			expect(redis.publish).not.toHaveBeenCalled()
+			expect(error).toHaveBeenCalledWith(expect.stringContaining('boom'), undefined, 'TenantFlushService')
+			error.mockRestore()
 		})
 
 		it.each([
+			['unparsable JSON', '{nope'],
+			['a null payload', 'null'],
 			[
 				'no files',
-				{ tenantSchema: 'acme', origin: PEER },
+				{ ...FLUSH, sourceIds: undefined },
 			],
 			[
 				'an empty list',
-				{ tenantSchema: 'acme', origin: PEER, sourceIds: [] },
+				{ ...FLUSH, sourceIds: [] },
 			],
 			[
 				'a file that is not a source id',
 				{
-					tenantSchema: 'acme',
-					origin: PEER,
+					...FLUSH,
 					sourceIds: [PHOTO_ID, ''],
 				},
 			],
 			[
 				'a file that is not a string',
 				{
-					tenantSchema: 'acme',
-					origin: PEER,
+					...FLUSH,
 					sourceIds: [7],
 				},
 			],
 			[
-				'an invalid schema',
-				{
-					tenantSchema: 'Bad-Schema',
-					origin: PEER,
-					sourceIds: [PHOTO_ID],
-				},
+				'no flush id',
+				{ ...FLUSH, flushId: undefined },
 			],
-		])('ignores a message with %s: it must not become a flush of the whole store', async (_name, message) => {
+			[
+				'an invalid schema',
+				{ ...FLUSH, tenantSchema: 'Bad-Schema' },
+			],
+		])('ignores a message with %s', async (_name, message) => {
 			await deliver(message, FILE_CHANNEL)
 
-			expect(clears).toEqual([])
-			expect(store.deleteTenant).not.toHaveBeenCalled()
+			expect(epochs.isHeld('acme', PHOTO_ID)).toBe(false)
+			expect(redis.publish).not.toHaveBeenCalled()
 		})
 	})
 

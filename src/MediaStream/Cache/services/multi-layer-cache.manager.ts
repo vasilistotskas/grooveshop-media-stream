@@ -8,7 +8,7 @@ import { CorrelatedLogger } from '#microservice/Correlation/utils/logger.util'
 import { MetricsService } from '#microservice/Metrics/services/metrics.service'
 import { MemoryCacheLayer } from '../layers/memory-cache.layer.js'
 import { RedisCacheLayer } from '../layers/redis-cache.layer.js'
-import { cacheKey } from '../utils/cache-namespace.util.js'
+import { cacheKey, IMAGE_KEY_PREFIX } from '../utils/cache-namespace.util.js'
 
 export interface CacheLookup<T> {
 	value: T
@@ -171,6 +171,11 @@ export class MultiLayerCacheManager implements OnModuleInit {
 		return this.invalidatePrefixes(sourceIds.map(sourceId => cacheKey(namespace, sourceIdPrefix(sourceId))), layerName)
 	}
 
+	/** Like `invalidateNamespace`, for every image of every tenant. */
+	async invalidateLayer(layerName: CacheLayerName): Promise<number> {
+		return this.invalidatePrefixes([IMAGE_KEY_PREFIX], layerName)
+	}
+
 	private async invalidatePrefixes(prefixes: readonly string[], layerName: CacheLayerName): Promise<number> {
 		const layer = this.layers.find(candidate => candidate.getLayerName() === layerName)
 		if (!layer) {
@@ -246,6 +251,10 @@ export class MultiLayerCacheManager implements OnModuleInit {
 		}
 		catch {
 			// Unknown TTL: the layer default applies
+		}
+		// A flush may have cleared the faster layers while the TTL was read.
+		if (isStale?.()) {
+			return
 		}
 
 		await Promise.all(this.layers.slice(0, sourceIndex).map(async (layer) => {
