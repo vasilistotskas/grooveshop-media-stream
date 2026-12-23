@@ -133,6 +133,12 @@ GitHub Container Registry. The cluster runs the version pinned in the GitOps rep
 - [Media stream developer docs](https://docs.grooveshop.space/dev/media/) (behind basic auth).
 - [docs.grooveshop.space](https://docs.grooveshop.space): the platform documentation site.
 
+The docs site's pages cite this repository's files, so every pull request runs
+[`docs-claims.yml`](.github/workflows/docs-claims.yml), which fails a change that moves or removes
+a cited one. Fix the pages it names in a
+[grooveshop-docs](https://github.com/vasilistotskas/grooveshop-docs) pull request from a branch of
+the same name (in that repository, not a fork), then run the job again.
+
 ## Related repositories
 
 - [grooveshop-django-api](https://github.com/vasilistotskas/grooveshop-django-api): Django REST API, admin, and background jobs; the platform's source of truth

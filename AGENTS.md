@@ -159,6 +159,14 @@ Copy `.env.example` to `.env`. Critical ones: `PORT` (default 3003), `BACKEND_UR
 - Prefer fake timers (`vi.useFakeTimers`) over real sleeps and `vi.stubEnv` over `process.env` writes
 - Node.js per `engines` in `package.json`, pnpm package manager (`packageManager` field)
 
+## Documentation citations
+
+The docs site (`grooveshop-docs`) cites this repository's files. Every pull request runs
+`.github/workflows/docs-claims.yml` (job "Docs claims"), which fails a change that moves or removes
+a cited one, naming the page and line. Fix those pages in a `grooveshop-docs` pull request from a
+branch of the same name (in that repository, not a fork), then run the job again. Merge this
+repository's pull request first, then re-run the docs one's CI and merge it.
+
 ## What's new entries
 
 A change store staff will notice ships with a `whats-new/<slug>.yaml` entry (Greek and English,
