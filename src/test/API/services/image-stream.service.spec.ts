@@ -10,6 +10,7 @@ import CacheImageRequest, { ResizeOptions, SupportedResizeFormats } from '#micro
 import UnableToFetchResourceException from '#microservice/API/exceptions/unable-to-fetch-resource.exception'
 import { ImageStreamService } from '#microservice/API/services/image-stream.service'
 import CacheImageResourceOperation from '#microservice/Cache/operations/cache-image-resource.operation'
+import { PROFILE_PHOTO_LIFETIME_MS } from '#microservice/common/constants/profile-photo.constant'
 import { CircuitBreakerOpenError, DefaultImageFallbackError, ProcessingOverloadedError, ProcessingTimeoutError, SvgSanitizationError, UnsupportedSourceFormatError, UpstreamResourceTooLargeError } from '#microservice/common/errors/media-stream.errors'
 import { generateWeakETag } from '#microservice/common/utils/etag.util'
 import { RequestDeduplicator } from '#microservice/common/utils/request-deduplication.util'
@@ -353,6 +354,32 @@ describe('imageStreamService', () => {
 				expect(one.end).toHaveBeenCalledWith(Buffer.from('before'))
 				expect(two.end).toHaveBeenCalledWith(Buffer.from('before'))
 			})
+		})
+	})
+
+	describe('profile photo', () => {
+		/** Answer a request for a photo whose original was asked for `age` ms before its copy was ready. */
+		function answer(res: any, age: number): Promise<void> {
+			cacheOp.execute.mockResolvedValue(createProcessedImage('photo', { originalRequestedAt: Date.now() - age }))
+			const request = createRequest()
+			request.resourceTarget = 'http://backend/media/acme/uploads/users%2Fa.png'
+			return service.processAndStream(createContext(), request, res)
+		}
+
+		it('hands out one that was made within its lifetime', async () => {
+			const res = createMockResponse()
+
+			await answer(res, PROFILE_PHOTO_LIFETIME_MS - 1000)
+
+			expect(res.end).toHaveBeenCalledWith(Buffer.from('photo'))
+		})
+
+		it('refuses, as a timeout, one that took longer than its lifetime to make', async () => {
+			const res = createMockResponse()
+
+			await expect(answer(res, PROFILE_PHOTO_LIFETIME_MS)).rejects.toBeInstanceOf(ProcessingTimeoutError)
+
+			expect(res.end).not.toHaveBeenCalled()
 		})
 	})
 

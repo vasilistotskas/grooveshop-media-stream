@@ -20,6 +20,7 @@ import { RenditionCatalogueService } from '#microservice/Cache/services/renditio
 import { RenditionSizeService } from '#microservice/Cache/services/rendition-size.service'
 import { RenditionStoreService } from '#microservice/Cache/services/rendition-store.service'
 import { TenantCacheEpochs } from '#microservice/Cache/services/tenant-cache-epochs.service'
+import { PROFILE_PHOTO_LIFETIME_MS } from '#microservice/common/constants/profile-photo.constant'
 import { ProcessingOverloadedError, UpstreamResourceTooLargeError } from '#microservice/common/errors/media-stream.errors'
 import { storageDirectory } from '#microservice/common/utils/storage-path.util'
 import { ConfigService } from '#microservice/Config/config.service'
@@ -540,6 +541,96 @@ describe('cacheImageResourceOperation', () => {
 
 				expect(error).toHaveBeenCalledWith(expect.stringContaining('Failed to execute CacheImageResourceOperation'), expect.anything(), 'CacheImageResourceOperation')
 			})
+		})
+	})
+
+	describe('profile photos', () => {
+		const PHOTO = 'http://static-svc/media/acme/uploads/users%2Fa.png'
+
+		beforeEach(async () => {
+			vi.useFakeTimers({
+				toFake: ['Date'],
+			})
+			request = new CacheImageRequest({ resourceTarget: PHOTO, resizeOptions: request.resizeOptions, tenantSchema: 'acme' })
+			ctx = await operation.setup(request)
+		})
+
+		it('keeps a copy in the layered cache only, for what is left since its original was asked for', async () => {
+			const askedAt = Date.now()
+			fetchJob.handle.mockImplementation(async () => {
+				vi.advanceTimersByTime(60_000)
+				return streamResponse()
+			})
+
+			const result = await operation.execute(ctx)
+
+			expect(result.metadata.originalRequestedAt).toBe(askedAt)
+			expect(cacheManager.set).toHaveBeenCalledExactlyOnceWith('image:acme', RESOURCE_ID, result, 240)
+			expect(ctx.stored).toBeUndefined()
+			expect(store.put).not.toHaveBeenCalled()
+		})
+
+		it('keeps no copy whose time was over before it was made', async () => {
+			fetchJob.handle.mockImplementation(async () => {
+				vi.advanceTimersByTime(PROFILE_PHOTO_LIFETIME_MS)
+				return streamResponse()
+			})
+
+			await operation.execute(ctx)
+
+			expect(cacheManager.set).not.toHaveBeenCalled()
+		})
+
+		it('removes a copy that a tenant flush overtook while it was being kept', async () => {
+			cacheManager.set.mockImplementation(async () => {
+				epochs.advance('acme')
+			})
+
+			await operation.execute(ctx)
+
+			expect(cacheManager.delete).toHaveBeenCalledWith('image:acme', RESOURCE_ID)
+		})
+
+		it('hands out a layered copy until its time is over, whatever the layer thinks, and never asks the store', async () => {
+			const photo = {
+				data: Buffer.from('photo'),
+				metadata: metadata({
+					originalRequestedAt: Date.now(),
+				}),
+			}
+			cacheManager.lookup.mockResolvedValue({ value: photo, layer: 'redis' })
+
+			vi.advanceTimersByTime(PROFILE_PHOTO_LIFETIME_MS - 1)
+			await expect(operation.checkResourceExists(ctx)).resolves.toBe(true)
+
+			vi.advanceTimersByTime(1)
+			await expect(operation.checkResourceExists(await operation.setup(request))).resolves.toBe(false)
+			expect(cacheManager.delete).toHaveBeenCalledExactlyOnceWith('image:acme', RESOURCE_ID)
+			expect(store.get).not.toHaveBeenCalled()
+		})
+
+		it('does not hand out a copy an earlier release kept', async () => {
+			cacheManager.lookup.mockResolvedValue({
+				value: {
+					data: Buffer.from('photo'),
+					metadata: metadata(),
+				},
+				layer: 'redis',
+			})
+
+			await expect(operation.checkResourceExists(ctx)).resolves.toBe(false)
+		})
+
+		it('leaves the metadata of any other image as it was', async () => {
+			const other = await operation.setup(new CacheImageRequest({
+				...request,
+				resourceTarget: PHOTO.replace('users', 'products'),
+			}))
+
+			const result = await operation.execute(other)
+
+			expect(Object.keys(JSON.parse(JSON.stringify(result.metadata)))).not.toContain('originalRequestedAt')
+			expect(store.put).toHaveBeenCalledExactlyOnceWith('acme', RESOURCE_ID, result)
 		})
 	})
 

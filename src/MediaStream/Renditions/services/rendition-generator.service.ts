@@ -15,6 +15,7 @@ import { RenditionCatalogueService } from '#microservice/Cache/services/renditio
 import { RenditionStoreService } from '#microservice/Cache/services/rendition-store.service'
 import { BackgroundYieldError, RenditionStoreUnavailableError } from '#microservice/common/errors/media-stream.errors'
 import { errorMessage } from '#microservice/common/utils/error-message.util'
+import { isProfilePhotoPath } from '#microservice/common/utils/profile-photo.util'
 import { uploadKind } from '#microservice/common/utils/upload-source.util'
 import { ConfigService } from '#microservice/Config/config.service'
 import { CorrelatedLogger } from '#microservice/Correlation/utils/logger.util'
@@ -224,13 +225,14 @@ export class RenditionGeneratorService implements OnModuleInit, OnModuleDestroy 
 	 * "unknown" is not "missing"; once the store's breaker opens, the rest are too.
 	 * An upload whose check itself fails (its request cannot be built) is reported
 	 * and left alone like one that cannot be rendered; the others go on.
+	 * Profile photos are never candidates: the store does not keep them.
 	 */
 	private async findPending(catalogue: Map<string, ResizeOptions[]>): Promise<{ pending: PendingSource[], unchecked: number, failed: number }> {
 		const now = Date.now()
 		const candidates: Array<UploadedSource & { renditions: ResizeOptions[] }> = []
 		for (const source of await this.scanner.scan(this.config.mediaDirectory)) {
 			const renditions = catalogue.get(uploadKind(source.source))
-			if (renditions && !this.tenantDomains.isSuspended(source.tenantSchema) && this.complete.get(this.keyOf(source)) !== fingerprintOf(renditions) && (this.failedUntil.get(this.keyOf(source)) ?? 0) <= now) {
+			if (renditions && !isProfilePhotoPath(source.source) && !this.tenantDomains.isSuspended(source.tenantSchema) && this.complete.get(this.keyOf(source)) !== fingerprintOf(renditions) && (this.failedUntil.get(this.keyOf(source)) ?? 0) <= now) {
 				candidates.push({ ...source, renditions })
 			}
 		}

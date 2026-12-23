@@ -9,6 +9,7 @@ import { CircuitBreakerOpenError, DefaultImageFallbackError, isRejectedSource, P
 import { getMimeType } from '#microservice/common/utils/content-negotiation.util'
 import { errorMessage } from '#microservice/common/utils/error-message.util'
 import { checkETagMatch, checkIfModifiedSince, formatLastModified, generateWeakETag } from '#microservice/common/utils/etag.util'
+import { isProfilePhoto, profilePhotoTimeLeft } from '#microservice/common/utils/profile-photo.util'
 import { sizeKey } from '#microservice/common/utils/rendition.util'
 import { RequestDeduplicator } from '#microservice/common/utils/request-deduplication.util'
 import { currentImageRequest } from '#microservice/Correlation/utils/image-request-log.util'
@@ -110,7 +111,13 @@ export class ImageStreamService {
 				log.cache = 'miss'
 				log.coalesced = leads ? undefined : true
 			}
-			this.send(res, await shared)
+			const image = await shared
+			// A copy found in a cache was checked when it was read; this one may have
+			// been long in the making, whatever the timeouts of its steps are.
+			if (isProfilePhoto(request.resourceTarget) && profilePhotoTimeLeft(image.metadata) <= 0) {
+				throw new ProcessingTimeoutError({ correlationId, reason: 'profile photo older than its lifetime' })
+			}
+			this.send(res, image)
 		}
 		catch (error: unknown) {
 			await this.handleStreamError(error, request, res, correlationId)
