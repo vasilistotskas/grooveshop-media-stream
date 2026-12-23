@@ -20,6 +20,32 @@ export function uploadedSourcePath(resourceTarget: string): string | null {
 }
 
 /**
+ * One spelling for every path that names the same upload. The upstream serves
+ * `users//a.png`, `./users/a.png` and `users/a.png` as one file, and a visitor
+ * may ask for any of them.
+ */
+export function canonicalUploadPath(path: string): string {
+	return path.split('/').filter(segment => segment !== '' && segment !== '.').join('/')
+}
+
+/** Where Django keeps a tenant's uploads, inside the tenant's media folder. */
+const UPLOADS_FOLDER = 'uploads/'
+
+/**
+ * The path under `uploads/` of a file named the way Django stores it
+ * (`uploads/users/a.png`); null for a name that is not an upload's.
+ */
+export function uploadPathOfStorageName(name: string): string | null {
+	if (!name.startsWith(UPLOADS_FOLDER)) {
+		return null
+	}
+	const path = canonicalUploadPath(name.slice(UPLOADS_FOLDER.length))
+	return path === '' || path.split('/').includes('..')
+		? null
+		: path
+}
+
+/**
  * What kind of image an upload is: the folder the application put it in
  * (`products`, `blog`, `tinymce`), which is what decides the sizes it is shown
  * at. Empty for a file directly under `uploads/`.
