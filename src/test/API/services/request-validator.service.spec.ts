@@ -171,6 +171,57 @@ describe('requestValidatorService', () => {
 		})
 	})
 
+	describe('validateProfilePhotoAddress', () => {
+		const ROUTE = '/media_stream-image/media/acme/uploads/'
+		const REST = '/64/64/contain/center/transparent/0/80.webp'
+
+		function validate(sent: string, imagePath: string): void {
+			service.validateProfilePhotoAddress(`${ROUTE}${sent}${REST}`, createContext({ tenantSchema: 'acme', imagePath }))
+		}
+
+		it.each([
+			['users/a.png', 'users/a.png'],
+			['users/sub/a_1-2.webp', 'users/sub/a_1-2.webp'],
+			['users/%CF%86%CF%89%CF%84%CF%8C%20(1).png', 'users/φωτό (1).png'],
+		])('accepts a profile photo at its address, %s', (sent, imagePath) => {
+			expect(() => validate(sent, imagePath)).not.toThrow()
+		})
+
+		it.each([
+			['/users/a.png', '/users/a.png'],
+			['users//a.png', 'users//a.png'],
+			['./users/a.png', './users/a.png'],
+			['users/./a.png', 'users/./a.png'],
+			['users%2Fa.png', 'users/a.png'],
+			['users%252Fa.png', 'users/a.png'],
+			['%75sers/a.png', 'users/a.png'],
+			['users/%cf%86.png', 'users/φ.png'],
+		])('refuses any other spelling of it, %s', (sent, imagePath) => {
+			expect(() => validate(sent, imagePath)).toThrow(InvalidRequestError)
+		})
+
+		it('refuses it under another spelling of the route or the tenant', () => {
+			const context = createContext({ tenantSchema: 'acme', imagePath: 'users/a.png' })
+
+			for (const start of ['/media_stream-image/media%2Facme/uploads/', '/media_stream-image/media/%61cme/uploads/', '/media_stream-image/media/acme/uploads%2F']) {
+				expect(() => service.validateProfilePhotoAddress(`${start}users/a.png${REST}`, context)).toThrow(InvalidRequestError)
+			}
+		})
+
+		it.each([
+			['products//a.png', 'products//a.png'],
+			['products%2Fa.png', 'products/a.png'],
+			['blog/%25CF%2586.png', 'blog/φ.png'],
+			['users2//a.png', 'users2//a.png'],
+		])('leaves every other image all its spellings, %s', (sent, imagePath) => {
+			expect(() => validate(sent, imagePath)).not.toThrow()
+		})
+
+		it('leaves the sources without a tenant alone', () => {
+			expect(() => service.validateProfilePhotoAddress('/media_stream-image/static/images/users/64', createContext({ image: 'users' }))).not.toThrow()
+		})
+	})
+
 	describe('validateUrl', () => {
 		it('should pass URLs the resource validator accepts', () => {
 			expect(() => service.validateUrl('http://backend:8000/a.jpg', 'cid')).not.toThrow()

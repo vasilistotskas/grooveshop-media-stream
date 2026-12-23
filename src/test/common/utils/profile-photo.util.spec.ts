@@ -14,7 +14,8 @@ describe('the lifetime of a copy of a profile photo', () => {
 })
 
 describe('isProfilePhoto', () => {
-	// The upstream answers every one of these with a file of the folder.
+	// The upstream answers every one of these with a file of the folder. Only the
+	// canonical one is served (`RequestValidatorService.validateProfilePhotoAddress`).
 	const folders = [
 		'users/',
 		'/users/',

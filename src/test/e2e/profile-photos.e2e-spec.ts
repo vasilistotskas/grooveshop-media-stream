@@ -6,6 +6,7 @@ import { createServer } from 'node:http'
 import { connect, createServer as createTcpServer } from 'node:net'
 import * as process from 'node:process'
 import { Test } from '@nestjs/testing'
+import { Redis } from 'ioredis'
 import sharp from 'sharp'
 import request from 'supertest'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
@@ -23,6 +24,17 @@ const TENANT = `e2e_photos_${process.pid}`
 const OPTIONS = '64/64/contain/entropy/transparent/5/80.webp'
 const LIFETIME_MS = 5 * 60 * 1000
 const PUBLIC = 'max-age=31104000, s-maxage=31104000, public, immutable, stale-while-revalidate=604800, stale-if-error=2592000'
+
+/** Other spellings of the path `{folder}/{name}`. */
+function spellings(folder: string, name: string): string[] {
+	return [
+		`${folder}//${name}`,
+		`/${folder}/${name}`,
+		`${folder}/./${name}`,
+		`${folder}%2F${name}`,
+		`${folder}%252F${name}`,
+	]
+}
 
 async function listen(server: { listen: (port: number, host: string, done: () => void) => unknown, address: () => unknown }): Promise<number> {
 	await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -132,40 +144,39 @@ describe('profile photos and every other image (e2e)', () => {
 		}
 		redisProxy.close()
 		vi.unstubAllEnvs()
+
+		const redis = new Redis(Number(process.env.REDIS_PORT ?? 6379), process.env.REDIS_HOST ?? 'localhost')
+		const kept = await redis.keys(`image:${TENANT}:*`)
+		if (kept.length > 0) {
+			await redis.del(kept)
+		}
+		await redis.quit()
 	})
 
 	describe('profile photo', () => {
-		it('is dead in both replicas five minutes after its original was asked for, however it is spelled and copied meanwhile', async () => {
+		it('is dead in both replicas five minutes after its original was asked for, however it is copied meanwhile', async () => {
 			vi.useFakeTimers({
 				toFake: ['Date'],
 			})
 			const [a, b] = replicas
-			const spellings = [
-				'users/one.png',
-				'users//one.png',
-				'/users/one.png',
-				'users/./one.png',
-				'users%2Fone.png',
-				'users%252Fone.png',
-			]
-			for (const spelling of spellings) {
-				await image(a, spelling).expect(200).expect('Cache-Control', PUBLIC)
-			}
-			const first = fetches('one.png')
+			await image(a, 'users/one.png').expect(200).expect('Cache-Control', PUBLIC)
 
 			vi.advanceTimersByTime(LIFETIME_MS - 60_000)
-			for (const spelling of spellings) {
-				// From Redis, and copied into the memory of the other replica.
-				await image(b, spelling).expect(200)
-			}
-			expect(fetches('one.png')).toBe(first)
+			// From Redis, and copied into the memory of the other replica.
+			await image(b, 'users/one.png').expect(200)
+			expect(fetches('one.png')).toBe(1)
 
 			vi.advanceTimersByTime(60_000)
-			const distinct = new Set(spellings.map(spelling => decodeURIComponent(decodeURIComponent(spelling))))
-			for (const spelling of distinct) {
-				await image(b, spelling).expect(200)
-			}
-			expect(fetches('one.png')).toBe(first + distinct.size)
+			await image(b, 'users/one.png').expect(200)
+			expect(fetches('one.png')).toBe(2)
+		})
+
+		it.each(spellings('users', 'address.png'))('has one address: %s is refused', async (spelling) => {
+			const response = await image(replicas[0], spelling).expect(400)
+
+			expect(response.body).toMatchObject({ code: 'INVALID_REQUEST' })
+			expect(response.headers).not.toHaveProperty('cache-control')
+			expect(fetches('address.png')).toBe(0)
 		})
 
 		it('is not handed out by a request that took longer than its lifetime to make it', async () => {
@@ -197,6 +208,12 @@ describe('profile photos and every other image (e2e)', () => {
 			await vi.waitFor(() => expect(puts).toHaveLength(1))
 			expect(puts[0]).toMatch(new RegExp(`^/renditions/${TENANT}/[0-9a-f-]{36}$`))
 			expect(stored.get(puts[0])!.toString('latin1')).not.toContain('originalRequestedAt')
+		})
+
+		it.each(spellings('products', 'spelled.png'))('is answered at %s too', async (spelling) => {
+			const response = await image(replicas[0], spelling).expect(200)
+
+			expect(response.headers['cache-control']).toBe(PUBLIC)
 		})
 
 		it('outlives five minutes in every tier', async () => {

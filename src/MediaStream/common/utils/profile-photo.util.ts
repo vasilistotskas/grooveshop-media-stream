@@ -1,5 +1,6 @@
 import type ResourceMetaData from '#microservice/HTTP/dto/resource-meta-data.dto'
 import { PROFILE_PHOTO_FOLDER, PROFILE_PHOTO_LIFETIME_MS } from '#microservice/common/constants/profile-photo.constant'
+import { IMAGE } from '#microservice/common/constants/route-prefixes.constant'
 import { uploadedSourcePath } from './upload-source.util.js'
 
 /**
@@ -8,6 +9,17 @@ import { uploadedSourcePath } from './upload-source.util.js'
  */
 export function isProfilePhotoPath(path: string): boolean {
 	return path.split('/').find(segment => segment !== '' && segment !== '.') === PROFILE_PHOTO_FOLDER
+}
+
+/**
+ * The start of the one URL path a profile photo is answered at, up to its
+ * rendition: each segment percent-encoded once, none empty or `.`. It is the
+ * path the storefront writes and the one Django purges from the edge
+ * (`file_media_purges` in `grooveshop-django-api`'s `src/core/cache/edge.py`).
+ */
+export function profilePhotoAddress(tenantSchema: string, path: string): string {
+	const segments = path.split('/').filter(segment => segment !== '' && segment !== '.')
+	return `/${IMAGE}/media/${tenantSchema}/uploads/${segments.map(encodeURIComponent).join('/')}/`
 }
 
 /** Whether an upstream URL is a profile photo's. */

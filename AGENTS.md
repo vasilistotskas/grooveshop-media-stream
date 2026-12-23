@@ -99,7 +99,7 @@ Defined in `src/MediaStream/API/config/image-sources.config.ts`. Each source map
 Two registered layers checked in order — Memory (`node-cache`, priority 1) then Redis (`ioredis`, priority 2) — backed by the shared S3-compatible rendition store (`RenditionStoreService`, R2 in cluster, off when unconfigured, non-blocking writes with timeouts and circuit breaker).
 Entries use a binary envelope (`Cache/utils/image-envelope.util.ts`) with 180-day private / 360-day public / 5-min negative TTLs; `RedisCacheService.clear()` scans `image:*` and never calls `FLUSHDB`.
 `MultiLayerCacheManager` records `mediastream_cache_operations_total`; there is no access counting or cache warming, and pre-generation writes to the store only.
-Copies of profile photos (`uploads/users/`) are the exception: memory and Redis only, handed out for five minutes from when their original was asked for (`common/utils/profile-photo.util.ts`). Django relies on that time to make a removed photo disappear; raise it there first.
+Copies of profile photos (`uploads/users/`) are the exception: memory and Redis only, handed out for five minutes from when their original was asked for (`common/utils/profile-photo.util.ts`). A photo has one address, the one Django purges; another spelling of its path is a 400. Django relies on that time to make a removed photo disappear; raise it there first.
 See [docs/caching.md](docs/caching.md) for timeouts, breaker behavior, TTL rules, and metrics.
 
 ### Processing Pipeline
@@ -122,7 +122,7 @@ See [docs/processing-pipeline.md](docs/processing-pipeline.md) for pre-generatio
 ### Security
 
 - `ResourceValidationService`: http(s) only, hostname must be in `validation.allowedDomains` or the dynamic tenant-domain set; per-format size caps
-- `SecurityCheckerService`: XSS, SQL injection, path traversal (single and double percent-decoding, malformed encoding rejected), command injection, XXE, NoSQL patterns; entropy-based payload detection (image filenames exempt)
+- `SecurityCheckerService`: XSS, SQL injection, path traversal (single and double percent-decoding, malformed encoding rejected), command injection, XXE, NoSQL patterns; entropy-based payload detection (image filenames exempt). A value is read whole, and one over `validation.maxStringLength` is refused
 - `AdaptiveRateLimitGuard`: health probes (except `POST /health/circuit-breaker/reset`) and static assets under `public/` bypass; bot User-Agents bypass only from internal IPs (`common/utils/ip.util.ts`); Referer/Origin whitelist only for internal-IP callers. Image processing is keyed per tenant + IP; the limit shrinks under heap pressure measured against V8's `heap_size_limit`
 - `HttpClientService`: `maxRedirects: 0` (a redirect could pivot to an internal host), retry with exponential backoff, circuit breaker persisted to Redis; only 5xx/network faults count as upstream failures (a 404 is an answer, not an outage)
 - `InternalSecretGuard`: constant-time comparison of `x-internal-secret` against `admin.secret` (`INTERNAL_ADMIN_SECRET`); fail-closed when empty. Guards the admin endpoints only
