@@ -17,8 +17,12 @@ export class S3Server {
 	failing = false
 	/** Answer the deletion of a single object with a 500. */
 	refusingDelete = false
-	/** Holds every PUT back, stored and answered only once it resolves. */
+	/** Holds every PUT back, stored and answered only once it resolves, whether or not the client still waits. */
 	holdPuts: Promise<void> | null = null
+	/** Holds every listing back until it resolves. */
+	holdLists: Promise<void> | null = null
+	/** Calls held back so far. */
+	held = 0
 	private readonly server: Server
 
 	constructor(private readonly bucket: string) {
@@ -26,8 +30,14 @@ export class S3Server {
 			const chunks: Buffer[] = []
 			req.on('data', (chunk: Buffer) => chunks.push(chunk))
 			req.on('end', async () => {
-				if (req.method === 'PUT') {
-					await this.holdPuts
+				const hold = req.method === 'PUT'
+					? this.holdPuts
+					: req.url?.includes('list-type')
+						? this.holdLists
+						: null
+				if (hold) {
+					this.held++
+					await hold
 				}
 				const { status, body } = this.answer(req.method ?? '', new URL(req.url ?? '/', 'http://s3'), Buffer.concat(chunks))
 				res.writeHead(status, {

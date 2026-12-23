@@ -266,12 +266,12 @@ export default class CacheImageResourceOperation {
 	}
 
 	/** Whether a flush of this request's tenant or source landed after the request started. */
-	flushedSince(ctx: OperationContext): boolean {
+	private flushedSince(ctx: OperationContext): boolean {
 		return this.tenantCacheEpochs.flushedSince(ctx.request.tenantSchema, ctx.sourceId, ctx.flushEpoch)
 	}
 
-	/** Whether this request's result may go into a cache, or stay in one. */
-	private mayKeep(ctx: OperationContext): boolean {
+	/** Whether this request's result may go into a cache, ours or one in front of us, or stay in one. */
+	mayKeep(ctx: OperationContext): boolean {
 		return this.tenantCacheEpochs.mayKeep(ctx.request.tenantSchema, ctx.sourceId, ctx.flushEpoch)
 	}
 

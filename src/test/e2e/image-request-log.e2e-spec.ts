@@ -12,6 +12,7 @@ import { IMAGE_REQUEST_LOG_CONTEXT } from '#microservice/API/middleware/image-re
 import { IMAGE_DECODE_LOG_CONTEXT } from '#microservice/Correlation/utils/image-request-log.util'
 import { CorrelatedLogger } from '#microservice/Correlation/utils/logger.util'
 import MediaStreamModule from '#microservice/media-stream.module'
+import { whenHearing } from '../helpers/when-hearing.js'
 
 /**
  * The per-request log line, end to end: a real app against a local upstream
@@ -107,6 +108,7 @@ describe('image request log (e2e)', () => {
 		}).compile()
 		app = moduleFixture.createNestApplication()
 		await app.init()
+		await whenHearing(app)
 	})
 
 	afterAll(async () => {

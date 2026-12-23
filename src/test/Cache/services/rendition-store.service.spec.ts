@@ -1,7 +1,7 @@
 import type { MetricsService } from '#microservice/Metrics/services/metrics.service'
 import { Buffer } from 'node:buffer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BREAKER_FAILURE_THRESHOLD, BREAKER_OPEN_MS, FAILED_WRITE_GRACE_MS, RenditionStoreService, SOURCE_SWEEP_CONCURRENCY } from '#microservice/Cache/services/rendition-store.service'
+import { BREAKER_FAILURE_THRESHOLD, BREAKER_OPEN_MS, RenditionStoreService, SOURCE_SWEEP_CONCURRENCY, UNCERTAIN_WRITE_MS } from '#microservice/Cache/services/rendition-store.service'
 import { encodeImageEnvelope } from '#microservice/Cache/utils/image-envelope.util'
 import { RenditionStoreUnavailableError } from '#microservice/common/errors/media-stream.errors'
 import ResourceMetaData from '#microservice/HTTP/dto/resource-meta-data.dto'
@@ -457,35 +457,37 @@ describe('renditionStoreService', () => {
 			expect(await settled(store.sourceWritesLanded('acme', ['src1', 'src2']))).toBe(true)
 		})
 
-		it('waits a while longer for a write that failed: the store may have received it', async () => {
+		it('counts a write that failed as under way for a while longer: the store may have received it', async () => {
 			sent.send.mockRejectedValue(new Error('socket hang up'))
 			const store = build()
 			await store.put('acme', 'src1_a', image()).catch(() => {})
 			const landed = store.sourceWritesLanded('acme', ['src1'])
 
-			await vi.advanceTimersByTimeAsync(FAILED_WRITE_GRACE_MS - 1)
+			await vi.advanceTimersByTimeAsync(UNCERTAIN_WRITE_MS - 1)
 			expect(await settled(landed)).toBe(false)
 			await vi.advanceTimersByTimeAsync(1)
 			expect(await settled(landed)).toBe(true)
 		})
 
-		it.each([
-			[
-				'deleteTenant',
-				(store: RenditionStoreService) => store.deleteTenant('acme'),
-			],
-			[
-				'deleteSources',
-				(store: RenditionStoreService) => store.deleteSources('acme', ['src1']),
-			],
-		])('is waited for by %s before it lists anything', async (_name, sweep) => {
+		it('does not count a write the breaker kept from being sent', async () => {
+			sent.send.mockRejectedValue(new Error('boom'))
+			const store = build()
+			for (let call = 0; call < BREAKER_FAILURE_THRESHOLD; call++) {
+				await store.get('acme', 'abc')
+			}
+			await expect(store.put('acme', 'src1_a', image())).rejects.toBeInstanceOf(RenditionStoreUnavailableError)
+
+			expect(await settled(store.sourceWritesLanded('acme', ['src1']))).toBe(true)
+		})
+
+		it('is waited for by a sweep of the tenant before it lists anything', async () => {
 			let land = (): void => {}
 			sent.send.mockImplementationOnce(() => new Promise<object>((resolve) => {
 				land = () => resolve({})
 			})).mockResolvedValue({ Contents: [] })
 			const store = build()
 			void store.put('acme', 'src1_a', image())
-			const swept = sweep(store)
+			const swept = store.deleteTenant('acme')
 
 			expect(await settled(swept)).toBe(false)
 			expect(sent.send).toHaveBeenCalledTimes(1)

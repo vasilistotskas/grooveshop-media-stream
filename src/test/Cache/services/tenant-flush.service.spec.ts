@@ -21,9 +21,9 @@ const ACK_CHANNEL = 'mediastream:file-flush-ack:2'
 const PHOTO = 'users/a.png'
 const PHOTO_ID = uploadSourceId(PHOTO)
 const OTHER_ID = uploadSourceId('users/b.png')
-/** The store's write deadline under test; with the grace and the margin, how long acknowledgements are awaited. */
+/** The store's write deadline under test; with the margin, how long acknowledgements are awaited. */
 const WRITE_TIMEOUT_MS = 400
-const ACK_TIMEOUT_MS = WRITE_TIMEOUT_MS + 2000 + 1000
+const ACK_TIMEOUT_MS = WRITE_TIMEOUT_MS + 1000
 
 describe('tenantFlushService', () => {
 	let service: TenantFlushService
@@ -61,6 +61,8 @@ describe('tenantFlushService', () => {
 				subscriptions = listener
 			}),
 			publish: vi.fn().mockResolvedValue(2),
+			set: vi.fn().mockResolvedValue(undefined),
+			getByPrefix: vi.fn().mockResolvedValue([]),
 		} as unknown as MockedObject<RedisCacheService>
 		cacheManager = {
 			invalidateNamespace: vi.fn(async (namespace: string, layer: string) => {
@@ -251,51 +253,93 @@ describe('tenantFlushService', () => {
 		})
 	})
 
-	describe('lost subscriptions', () => {
-		beforeEach(() => {
-			vi.useFakeTimers()
-		})
-
-		afterEach(() => {
-			vi.useRealTimers()
-		})
-
+	describe('subscribing and losing the subscription', () => {
 		/** Whether a result begun now would be kept. */
 		function keeps(): boolean {
 			return epochs.mayKeep('acme', PHOTO_ID, epochs.current('acme', PHOTO_ID))
 		}
 
-		it('drops the whole memory tier and keeps nothing until the channels were back for one hold', () => {
+		it('watches the subscriptions before it asks for any, so the first one is not missed', () => {
+			expect(redis.watchSubscriptions.mock.invocationCallOrder[0]).toBeLessThan(redis.subscribe.mock.invocationCallOrder[0])
+		})
+
+		it('keeps nothing until it is subscribed for the first time', async () => {
+			expect(keeps()).toBe(false)
+
+			await subscriptions.subscribed()
+
+			expect(keeps()).toBe(true)
+			// The feed is loaded at start already.
+			expect(tenantFeed.refresh).not.toHaveBeenCalled()
+		})
+
+		it('holds the files of every running flush before it keeps anything: it was not counted for them', async () => {
+			let read = (_flushes: unknown[]): void => {}
+			redis.getByPrefix.mockReturnValue(new Promise((resolve) => {
+				read = resolve
+			}))
+			const subscribed = subscriptions.subscribed()
+			expect(keeps()).toBe(false)
+
+			read([
+				{
+					tenantSchema: 'acme',
+					sourceIds: [PHOTO_ID],
+					flushId: 'running',
+				},
+				'no flush',
+			])
+			await subscribed
+
+			expect(redis.getByPrefix).toHaveBeenCalledExactlyOnceWith('file-flush:')
+			expect(epochs.isHeld('acme', PHOTO_ID)).toBe(true)
+			expect(cacheManager.invalidateSources).toHaveBeenCalledExactlyOnceWith('image:acme', [PHOTO_ID], 'memory')
+			expect(redis.publish).not.toHaveBeenCalled()
+			expect(keeps()).toBe(true)
+		})
+
+		it('keeps nothing when the running flushes cannot be read, and says so to the connection', async () => {
+			redis.getByPrefix.mockRejectedValue(new Error('Redis not connected'))
+
+			await expect(subscriptions.subscribed()).rejects.toThrow('Redis not connected')
+
+			expect(keeps()).toBe(false)
+		})
+
+		it('drops the whole memory tier when the subscription is lost, once, and keeps nothing until it is back', async () => {
+			await subscriptions.subscribed()
+
+			subscriptions.lost()
+			// Every attempt to reconnect that fails is a loss too.
 			subscriptions.lost()
 
 			expect(cacheManager.invalidateLayer).toHaveBeenCalledExactlyOnceWith('memory')
 			expect(keeps()).toBe(false)
 
-			subscriptions.restored()
-			// A flush sent just before the return did not count this replica.
-			vi.advanceTimersByTime(FILE_HOLD_MS - 1)
-			expect(keeps()).toBe(false)
-
-			vi.advanceTimersByTime(1)
+			await subscriptions.subscribed()
 			expect(keeps()).toBe(true)
 		})
 
-		it('starts over when the channels are lost again meanwhile', () => {
-			subscriptions.lost()
-			subscriptions.restored()
-			vi.advanceTimersByTime(FILE_HOLD_MS - 1)
-			subscriptions.lost()
+		it('keeps nothing when the subscription is lost again while the running flushes are read', async () => {
+			let read = (_flushes: unknown[]): void => {}
+			redis.getByPrefix.mockReturnValue(new Promise((resolve) => {
+				read = resolve
+			}))
+			const subscribed = subscriptions.subscribed()
 
-			vi.advanceTimersByTime(FILE_HOLD_MS)
+			subscriptions.lost()
+			read([])
+			await subscribed
 
 			expect(keeps()).toBe(false)
 		})
 
-		it('re-reads the tenant feed once the channels are back: a suspension may have been missed', () => {
+		it('re-reads the tenant feed once it is back: a suspension may have been missed', async () => {
+			await subscriptions.subscribed()
 			subscriptions.lost()
 			expect(tenantFeed.refresh).not.toHaveBeenCalled()
 
-			subscriptions.restored()
+			await subscriptions.subscribed()
 
 			expect(tenantFeed.refresh).toHaveBeenCalledOnce()
 		})
@@ -332,14 +376,20 @@ describe('tenantFlushService', () => {
 
 		it('clears the shared tiers only once every replica holds the files, and leaves the tenant feed alone', async () => {
 			let release = (): void => {}
+			let asked = (): void => {}
+			const peerAsked = new Promise<void>((resolve) => {
+				asked = resolve
+			})
 			peers = [
 				() => new Promise((resolve) => {
 					release = resolve
+					asked()
 				}),
 			]
 
 			const flush = service.flushFiles('acme', [PHOTO])
-			await new Promise(resolve => setTimeout(resolve, 20))
+			await peerAsked
+			await new Promise(resolve => setImmediate(resolve))
 			// This replica dropped its own copies; the other one has not answered.
 			expect(clears).toEqual(['memory@1', 'own writes landed'])
 			release()
@@ -370,6 +420,18 @@ describe('tenantFlushService', () => {
 
 			expect(result).toEqual({ files: 2, broadcastReceivers: 2 })
 			expect(store.deleteSources).toHaveBeenCalledExactlyOnceWith('acme', [PHOTO_ID, OTHER_ID])
+		})
+
+		it('records the flush for as long as a hold, before it broadcasts it', async () => {
+			await service.flushFiles('acme', [PHOTO])
+
+			const { flushId } = JSON.parse(redis.publish.mock.calls[0][1])
+			expect(redis.set).toHaveBeenCalledExactlyOnceWith(`file-flush:${flushId}`, {
+				tenantSchema: 'acme',
+				sourceIds: [PHOTO_ID],
+				flushId,
+			}, FILE_HOLD_MS / 1000)
+			expect(redis.set.mock.invocationCallOrder[0]).toBeLessThan(redis.publish.mock.invocationCallOrder[0])
 		})
 
 		it('names no file to Redis', async () => {
@@ -458,6 +520,19 @@ describe('tenantFlushService', () => {
 			})
 		})
 
+		it('fails with 503 when the subscription was lost meanwhile: the record of the flush may be gone with Redis', async () => {
+			store.deleteSources.mockImplementation(async () => {
+				subscriptions.lost()
+				return { removed: 1, errors: [], complete: true }
+			})
+
+			expect((await failure(service.flushFiles('acme', [PHOTO]))).context).toMatchObject({
+				failures: [
+					expect.stringContaining('subscription'),
+				],
+			})
+		})
+
 		it('fails with 503 when the shared tiers were not clean before a hold could end', async () => {
 			vi.useFakeTimers()
 			store.deleteSources.mockImplementation(async () => {
@@ -480,6 +555,10 @@ describe('tenantFlushService', () => {
 			[
 				'failed',
 				() => redis.publish.mockRejectedValue(new Error('READONLY')),
+			],
+			[
+				'could not be recorded first',
+				() => redis.set.mockRejectedValue(new Error('OOM')),
 			],
 		])('fails with 503 at once when the broadcast %s, after clearing the shared tiers', async (_name, arrange) => {
 			arrange()

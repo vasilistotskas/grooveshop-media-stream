@@ -22,9 +22,10 @@ export const FILE_HOLD_MS = 30_000
  * (`FILE_HOLD_MS`), so the shared tiers can be cleared in any order and
  * nothing a request finds in one meanwhile is served or copied to another.
  *
- * **Deafness**: flushes reach a replica over Redis pub/sub. While it is not
- * subscribed it cannot know what was flushed, so it keeps nothing, and when it
- * keeps again every request that ran meanwhile is out of date.
+ * **Hearing**: flushes reach a replica over Redis pub/sub. While it is not
+ * subscribed, a new one included, it cannot know what was flushed, so it keeps
+ * nothing, and when it hears again every request that ran meanwhile is out of
+ * date.
  */
 @Injectable()
 export class TenantCacheEpochs {
@@ -34,7 +35,7 @@ export class TenantCacheEpochs {
 	/** When each hold ends, on the monotonic clock, by `{tenant}/{sourceId}`. */
 	private readonly holds = new Map<string, number>()
 	private replica = 0
-	private deaf = false
+	private hearing = false
 
 	current(tenantSchema: string | null | undefined, sourceId: string): number {
 		return this.replica
@@ -66,16 +67,20 @@ export class TenantCacheEpochs {
 		return false
 	}
 
-	/** The flush channels are gone: from now on a flush can be missed. A request that starts now shares nothing with those before it. */
-	stopHearing(): void {
-		this.replica++
-		this.deaf = true
+	get isHearing(): boolean {
+		return this.hearing
 	}
 
-	/** No flush can be missed any more; whatever ran meanwhile may have missed one. */
-	hearAgain(): void {
+	/** No flush can be missed from now on; whatever ran until now may have missed one. */
+	hear(): void {
 		this.replica++
-		this.deaf = false
+		this.hearing = true
+	}
+
+	/** From now on a flush can be missed. A request that starts now shares nothing with those before it. */
+	stopHearing(): void {
+		this.replica++
+		this.hearing = false
 	}
 
 	/** Whether a flush of the tenant, or of this source, landed after `epoch` was read. */
@@ -85,7 +90,7 @@ export class TenantCacheEpochs {
 
 	/** Whether a result begun at `epoch` may be kept in a cache: no flush landed since, and none could have been missed. */
 	mayKeep(tenantSchema: string | null | undefined, sourceId: string, epoch: number): boolean {
-		return !this.deaf && !this.flushedSince(tenantSchema, sourceId, epoch)
+		return this.hearing && !this.flushedSince(tenantSchema, sourceId, epoch)
 	}
 
 	private advance(counters: Map<string, number>, key: string): void {

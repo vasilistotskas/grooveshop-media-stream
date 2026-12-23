@@ -31,10 +31,11 @@ const DELETE_BATCH_SIZE = 1000
 export const SOURCE_SWEEP_CONCURRENCY = 8
 
 /**
- * How long a write that failed here may still land: the store can have received
- * all of it before the deadline cut the connection.
+ * How long a write that failed here counts as one that may still land: the
+ * store can have received all of it before the deadline cut the connection, and
+ * never says. A flush that meets one fails and is asked for again.
  */
-export const FAILED_WRITE_GRACE_MS = 2000
+export const UNCERTAIN_WRITE_MS = 60_000
 
 export interface StoreSweep {
 	removed: number
@@ -148,14 +149,19 @@ export class RenditionStoreService implements OnModuleDestroy {
 	async put(tenantSchema: string, id: string, image: ProcessedImage): Promise<void> {
 		const { data, ...rest } = image
 		const key = this.keyOf(tenantSchema, id)
+		const sent = this.available
 		const write = this.call('put', this.config.writeTimeoutMs, (client, abortSignal) => client.send(new PutObjectCommand({
 			Bucket: this.config.bucket,
 			Key: key,
 			Body: encodeImageEnvelope(rest, data),
 			ContentType: 'application/octet-stream',
 		}), { abortSignal }))
+		if (!sent) {
+			await write
+			return
+		}
 		const landed = write.then(() => undefined, () => new Promise<void>((resolve) => {
-			setTimeout(resolve, FAILED_WRITE_GRACE_MS).unref()
+			setTimeout(resolve, UNCERTAIN_WRITE_MS).unref()
 		}))
 		this.writes.set(landed, key)
 		void landed.then(() => this.writes.delete(landed))
@@ -164,8 +170,8 @@ export class RenditionStoreService implements OnModuleDestroy {
 
 	/**
 	 * Resolves once no write of these files that this replica has begun can still
-	 * land, at the latest after the write deadline and `FAILED_WRITE_GRACE_MS`.
-	 * Advance their epochs first, or new writes begin meanwhile.
+	 * land: after its answer, or `UNCERTAIN_WRITE_MS` after it failed. Advance their
+	 * epochs first, or new writes begin meanwhile.
 	 */
 	async sourceWritesLanded(tenantSchema: string, sourceIds: readonly string[]): Promise<void> {
 		await Promise.all(sourceIds.map(sourceId => this.writesLanded(this.keyOf(tenantSchema, sourceIdPrefix(sourceId)))))
@@ -198,14 +204,17 @@ export class RenditionStoreService implements OnModuleDestroy {
 	}
 
 	/**
-	 * Remove every rendition of a tenant. A flush is an explicit instruction, so
+	 * Remove every rendition of a tenant, once this replica's own writes of them
+	 * have landed (`sourceWritesLanded`). A flush is an explicit instruction, so
 	 * it is attempted even while the breaker is open; what it could not remove is
 	 * reported, never hidden.
 	 */
 	async deleteTenant(tenantSchema: string): Promise<StoreSweep> {
 		const sweep: StoreSweep = { removed: 0, complete: true, errors: [] }
+		const prefix = this.keyOf(tenantSchema, '')
+		await this.writesLanded(prefix)
 		try {
-			await this.deletePrefix(this.keyOf(tenantSchema, ''), sweep)
+			await this.deletePrefix(prefix, sweep)
 		}
 		catch (error: unknown) {
 			sweep.complete = false
@@ -216,9 +225,11 @@ export class RenditionStoreService implements OnModuleDestroy {
 
 	/**
 	 * Remove every rendition made from these source files, listing nothing but
-	 * them; as insistent and as honest as `deleteTenant`. A store that does not
-	 * answer is not asked about the remaining files: the caller has to come back
-	 * for all of them either way, and each unanswered call costs its deadline.
+	 * them, once every replica's writes of them have landed
+	 * (`sourceWritesLanded`); as insistent and as honest as `deleteTenant`. A
+	 * store that does not answer is not asked about the remaining files: the
+	 * caller has to come back for all of them either way, and each unanswered call
+	 * costs its deadline.
 	 */
 	async deleteSources(tenantSchema: string, sourceIds: readonly string[]): Promise<StoreSweep> {
 		const sweep: StoreSweep = { removed: 0, complete: true, errors: [] }
@@ -236,15 +247,13 @@ export class RenditionStoreService implements OnModuleDestroy {
 	}
 
 	/**
-	 * Wait for this replica's own writes under a prefix, then list it page by page
-	 * and delete each page, adding to `sweep`.
+	 * List a prefix page by page and delete each page, adding to `sweep`.
 	 * @throws RenditionStoreUnavailableError when a call fails; an object the store would not delete is recorded instead
 	 */
 	private async deletePrefix(prefix: string, sweep: StoreSweep): Promise<void> {
 		if (!this.client) {
 			return
 		}
-		await this.writesLanded(prefix)
 		let continuationToken: string | undefined
 		do {
 			const page = await this.call('list', this.config.writeTimeoutMs, (client, abortSignal) => client.send(new ListObjectsV2Command({

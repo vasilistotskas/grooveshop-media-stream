@@ -159,6 +159,7 @@ describe('cacheImageResourceOperation', () => {
 		} as any
 
 		epochs = new TenantCacheEpochs()
+		epochs.hear()
 		const configService = createConfigServiceMock()
 		storageDir = storageDirectory(configService)
 
@@ -213,7 +214,7 @@ describe('cacheImageResourceOperation', () => {
 				metaData: null,
 				cached: null,
 				cacheTier: null,
-				flushEpoch: 0,
+				flushEpoch: epochs.current('public', sourceIdOf(request.resourceTarget)),
 				tempToken: expect.any(String),
 				storeOnly: false,
 			})
@@ -547,28 +548,29 @@ describe('cacheImageResourceOperation', () => {
 
 	describe('flush fencing', () => {
 		it('records the tenant\'s flush epoch when the request starts', async () => {
+			const before = ctx.flushEpoch
 			epochs.advanceTenant('public')
 			epochs.advanceTenant('public')
 
 			const started = await operation.setup(request)
 
-			expect(started.flushEpoch).toBe(2)
+			expect(started.flushEpoch).toBe(before + 2)
 		})
 
 		it('reads the epoch of the request\'s own tenant', async () => {
 			epochs.advanceTenant('acme')
 			const acme = new CacheImageRequest({ resourceTarget: 'https://example.com/image.jpg', resizeOptions: request.resizeOptions, tenantSchema: 'acme' })
 
-			expect((await operation.setup(acme)).flushEpoch).toBe(1)
-			expect((await operation.setup(request)).flushEpoch).toBe(0)
+			expect((await operation.setup(acme)).flushEpoch).toBe(ctx.flushEpoch + 1)
+			expect((await operation.setup(request)).flushEpoch).toBe(ctx.flushEpoch)
 		})
 
 		it('counts a flush of the request\'s own file, and of no other', async () => {
 			epochs.holdSource('public', sourceIdOf('https://example.com/other.jpg'))
-			expect((await operation.setup(request)).flushEpoch).toBe(0)
+			expect((await operation.setup(request)).flushEpoch).toBe(ctx.flushEpoch)
 
 			epochs.holdSource('public', sourceIdOf(request.resourceTarget))
-			expect((await operation.setup(request)).flushEpoch).toBe(1)
+			expect((await operation.setup(request)).flushEpoch).toBe(ctx.flushEpoch + 1)
 		})
 
 		it('does not cache a result of a file that was flushed while it was made', async () => {
@@ -658,7 +660,7 @@ describe('cacheImageResourceOperation', () => {
 			await expect(operation.execute(ctx)).resolves.toMatchObject({ data: processedBuffer })
 			expect(cacheManager.set).not.toHaveBeenCalled()
 			expect(store.put).not.toHaveBeenCalled()
-			expect(operation.flushedSince(ctx)).toBe(false)
+			expect(operation.mayKeep(ctx)).toBe(false)
 		})
 
 		it('still serves a result built across a flush, but does not cache it', async () => {

@@ -215,6 +215,43 @@ describe('redisCacheService', () => {
 		})
 	})
 
+	describe('getByPrefix', () => {
+		it('should read the value of every key under the prefix, page by page, and skip one that expired meanwhile', async () => {
+			redis.scan
+				.mockResolvedValueOnce([
+					'7',
+					['flush:a', 'flush:b'],
+				])
+				.mockResolvedValueOnce([
+					'0',
+					['flush:c'],
+				])
+			redis.getBuffer.mockImplementation(async (key: string) => key === 'flush:b'
+				? null
+				: Buffer.from(JSON.stringify({ key })))
+
+			await expect(service.getByPrefix('flush:')).resolves.toEqual([
+				{ key: 'flush:a' },
+				{ key: 'flush:c' },
+			])
+
+			expect(redis.scan).toHaveBeenCalledWith('0', 'MATCH', 'flush:*', 'COUNT', 1000)
+			expect(redis.scan).toHaveBeenCalledWith('7', 'MATCH', 'flush:*', 'COUNT', 1000)
+		})
+
+		it('should throw rather than pass a part for the whole', async () => {
+			redis.scan.mockResolvedValueOnce([
+				'0',
+				['flush:a'],
+			])
+			redis.getBuffer.mockRejectedValue(new Error('Command timed out'))
+			await expect(service.getByPrefix('flush:')).rejects.toThrow('Command timed out')
+
+			redis.status = 'reconnecting'
+			await expect(service.getByPrefix('flush:')).rejects.toThrow('Redis not connected')
+		})
+	})
+
 	describe('pub/sub', () => {
 		function listener(event: string): (...args: string[]) => void {
 			return redis.subscriber.on.mock.calls.find(([name]) => name === event)![1]
@@ -257,51 +294,62 @@ describe('redisCacheService', () => {
 				await new Promise(resolve => setImmediate(resolve))
 			}
 
-			it('should say once that they are lost, and once that they are back when every channel is subscribed', async () => {
+			it('should report the subscription only when every channel registered by then is subscribed', async () => {
 				const watcher = {
 					lost: vi.fn(),
-					restored: vi.fn(),
+					subscribed: vi.fn().mockResolvedValue(undefined),
 				}
-				service.subscribe('flush', vi.fn())
 				service.watchSubscriptions(watcher)
-				await settle()
-				expect(watcher.restored).not.toHaveBeenCalled()
 
-				listener('close')()
-				listener('close')()
-				expect(watcher.lost).toHaveBeenCalledOnce()
+				service.subscribe('a', vi.fn())
+				service.subscribe('b', vi.fn())
+				await settle()
 
-				let subscribed = (): void => {}
-				redis.subscriber.subscribe.mockReturnValue(new Promise<number>((resolve) => {
-					subscribed = () => resolve(1)
-				}))
-				listener('ready')()
-				await settle()
-				expect(watcher.restored).not.toHaveBeenCalled()
-				subscribed()
-				await settle()
-				expect(watcher.restored).toHaveBeenCalledOnce()
+				expect(redis.subscriber.subscribe.mock.calls).toEqual([
+					['a'],
+					['a', 'b'],
+				])
+				expect(watcher.subscribed).toHaveBeenCalledOnce()
 			})
 
-			it('should tell a watcher that comes after the loss', () => {
-				listener('close')()
+			it('should report every loss, and the subscription again once it is back', async () => {
 				const watcher = {
 					lost: vi.fn(),
-					restored: vi.fn(),
+					subscribed: vi.fn().mockResolvedValue(undefined),
 				}
+				service.watchSubscriptions(watcher)
+				service.subscribe('flush', vi.fn())
+				await settle()
 
+				listener('close')()
+				expect(watcher.lost).toHaveBeenCalledOnce()
+				expect(watcher.subscribed).toHaveBeenCalledOnce()
+
+				listener('ready')()
+				await settle()
+				expect(watcher.subscribed).toHaveBeenCalledTimes(2)
+			})
+
+			it('should give the connection up when the watcher could not catch up', async () => {
+				const watcher = {
+					lost: vi.fn(),
+					subscribed: vi.fn().mockRejectedValue(new Error('Redis not connected')),
+				}
 				service.watchSubscriptions(watcher)
 
+				service.subscribe('flush', vi.fn())
+				await settle()
+
 				expect(watcher.lost).toHaveBeenCalledOnce()
+				expect(redis.subscriber.disconnect).toHaveBeenCalledExactlyOnceWith(true)
 			})
 
 			it('should reconnect a subscriber that no longer answers, and count it as lost at once', async () => {
 				vi.useFakeTimers()
 				try {
-					await createService()
 					const watcher = {
 						lost: vi.fn(),
-						restored: vi.fn(),
+						subscribed: vi.fn().mockResolvedValue(undefined),
 					}
 					service = await createService()
 					service.watchSubscriptions(watcher)
@@ -329,7 +377,7 @@ describe('redisCacheService', () => {
 			it('should reconnect when a SUBSCRIBE fails on an open connection, or it would stay deaf', async () => {
 				const watcher = {
 					lost: vi.fn(),
-					restored: vi.fn(),
+					subscribed: vi.fn().mockResolvedValue(undefined),
 				}
 				service.watchSubscriptions(watcher)
 				redis.subscriber.subscribe.mockRejectedValue(new Error('Command timed out'))
@@ -548,7 +596,7 @@ describe('redisCacheService', () => {
 
 			await service.clear()
 
-			expect(redis.scan).toHaveBeenCalledWith('0', 'MATCH', 'image:*', 'COUNT', 100)
+			expect(redis.scan).toHaveBeenCalledWith('0', 'MATCH', 'image:*', 'COUNT', 1000)
 			expect(redis.del).toHaveBeenCalledWith('image:acme:a', 'image:acme:b')
 			expect(redis.del).toHaveBeenCalledWith('image:public:c')
 		})

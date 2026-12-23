@@ -6,18 +6,35 @@ const OTHER = 'other-source'
 
 describe('tenantCacheEpochs', () => {
 	let epochs: TenantCacheEpochs
+	/** The epoch of a source nothing was flushed of. */
+	let start: number
 
 	beforeEach(() => {
 		vi.useFakeTimers()
 		epochs = new TenantCacheEpochs()
+		epochs.hear()
+		start = epochs.current('acme', PHOTO)
 	})
 
 	afterEach(() => {
 		vi.useRealTimers()
 	})
 
-	it('starts every source of every tenant at epoch 0, held by nothing', () => {
-		expect(epochs.current('acme', PHOTO)).toBe(0)
+	it('keeps nothing before the flush channels are heard for the first time, nor what began by then', () => {
+		const starting = new TenantCacheEpochs()
+		const before = starting.current('acme', PHOTO)
+		expect(starting.isHearing).toBe(false)
+		expect(starting.mayKeep('acme', PHOTO, before)).toBe(false)
+
+		starting.hear()
+
+		expect(starting.isHearing).toBe(true)
+		expect(starting.mayKeep('acme', PHOTO, before)).toBe(false)
+		expect(starting.mayKeep('acme', PHOTO, starting.current('acme', PHOTO))).toBe(true)
+	})
+
+	it('starts every source of every tenant at one epoch, held by nothing', () => {
+		expect(epochs.current('other', OTHER)).toBe(start)
 		expect(epochs.isHeld('acme', PHOTO)).toBe(false)
 	})
 
@@ -25,22 +42,22 @@ describe('tenantCacheEpochs', () => {
 		epochs.advanceTenant('acme')
 		epochs.advanceTenant('acme')
 
-		expect(epochs.current('acme', PHOTO)).toBe(2)
-		expect(epochs.current('acme', OTHER)).toBe(2)
-		expect(epochs.current('other', PHOTO)).toBe(0)
+		expect(epochs.current('acme', PHOTO)).toBe(start + 2)
+		expect(epochs.current('acme', OTHER)).toBe(start + 2)
+		expect(epochs.current('other', PHOTO)).toBe(start)
 		expect(epochs.isHeld('acme', PHOTO)).toBe(false)
 	})
 
 	it('advances and holds one source without touching the tenant\'s others, or the same source of another tenant', () => {
 		epochs.holdSource('acme', PHOTO)
 
-		expect(epochs.current('acme', PHOTO)).toBe(1)
+		expect(epochs.current('acme', PHOTO)).toBe(start + 1)
 		expect(epochs.isHeld('acme', PHOTO)).toBe(true)
 		for (const [tenant, source] of [
 			['acme', OTHER],
 			['other', PHOTO],
 		]) {
-			expect(epochs.current(tenant, source)).toBe(0)
+			expect(epochs.current(tenant, source)).toBe(start)
 			expect(epochs.isHeld(tenant, source)).toBe(false)
 		}
 	})
@@ -56,7 +73,7 @@ describe('tenantCacheEpochs', () => {
 
 		vi.advanceTimersByTime(1)
 		expect(epochs.isHeld('acme', PHOTO)).toBe(false)
-		expect(epochs.current('acme', PHOTO)).toBe(2)
+		expect(epochs.current('acme', PHOTO)).toBe(start + 2)
 	})
 
 	it.each([
@@ -93,7 +110,7 @@ describe('tenantCacheEpochs', () => {
 		expect(epochs.flushedSince('acme', PHOTO, meanwhile)).toBe(false)
 		expect(epochs.mayKeep('acme', PHOTO, meanwhile)).toBe(false)
 
-		epochs.hearAgain()
+		epochs.hear()
 
 		expect(epochs.mayKeep('acme', PHOTO, before)).toBe(false)
 		expect(epochs.mayKeep('acme', PHOTO, meanwhile)).toBe(false)
@@ -104,8 +121,8 @@ describe('tenantCacheEpochs', () => {
 		epochs.advanceTenant(schema)
 		epochs.holdSource(schema, PHOTO)
 
-		expect(epochs.current('public', PHOTO)).toBe(2)
+		expect(epochs.current('public', PHOTO)).toBe(start + 2)
 		expect(epochs.isHeld('public', PHOTO)).toBe(true)
-		expect(epochs.flushedSince(schema, PHOTO, 0)).toBe(true)
+		expect(epochs.flushedSince(schema, PHOTO, start)).toBe(true)
 	})
 })

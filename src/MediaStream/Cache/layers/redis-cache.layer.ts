@@ -1,12 +1,6 @@
 import type { CacheLayer, CacheLayerName, CacheLayerStats } from '../interfaces/cache-layer.interface.js'
 import { Injectable } from '@nestjs/common'
-import { RedisCacheService } from '../services/redis-cache.service.js'
-
-/**
- * Keys one SCAN call looks at. Measured over 60,000 keys: 57 calls of under a
- * millisecond each, about 40 ms in all, where 100 keys a call took 230 ms.
- */
-const SCAN_COUNT = 1000
+import { RedisCacheService, SCAN_COUNT } from '../services/redis-cache.service.js'
 
 /** The longest text every prefix starts with; what SCAN can match on for all of them. */
 function commonPrefix(prefixes: readonly string[]): string {

@@ -76,7 +76,9 @@ export class ImageStreamService {
 
 			if (await this.cacheImageResourceOperation.checkResourceExists(opCtx)) {
 				const headers = opCtx.metaData
-				if (req && headers && this.checkConditionalRequest(req, headers)) {
+				// A 304 would tell a cache in front of us that its copy is still good.
+				const cacheable = this.cacheImageResourceOperation.mayKeep(opCtx)
+				if (cacheable && req && headers && this.checkConditionalRequest(req, headers)) {
 					if (log) {
 						log.cache = opCtx.cacheTier ?? undefined
 						log.outcome = 'not_modified'
@@ -90,7 +92,7 @@ export class ImageStreamService {
 					if (log) {
 						log.cache = opCtx.cacheTier ?? undefined
 					}
-					this.send(res, opCtx.cached, true)
+					this.send(res, opCtx.cached, cacheable)
 					return
 				}
 			}
@@ -111,9 +113,10 @@ export class ImageStreamService {
 				log.coalesced = leads ? undefined : true
 			}
 			const image = await shared
-			// Made from an original that was flushed meanwhile: this visitor gets it,
-			// but whoever purges the edge after the flush must not find it back there.
-			this.send(res, image, !this.cacheImageResourceOperation.flushedSince(opCtx))
+			// Made from an original that was, or could have been, flushed meanwhile:
+			// this visitor gets it, but whoever purges the edge after the flush must
+			// not find it back there.
+			this.send(res, image, this.cacheImageResourceOperation.mayKeep(opCtx))
 		}
 		catch (error: unknown) {
 			await this.handleStreamError(error, request, res, correlationId)

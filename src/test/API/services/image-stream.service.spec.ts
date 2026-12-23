@@ -141,7 +141,7 @@ describe('imageStreamService', () => {
 			setup: vi.fn().mockResolvedValue(opCtx),
 			checkResourceExists: vi.fn().mockResolvedValue(false),
 			execute: vi.fn().mockResolvedValue(createProcessedImage('processed-image')),
-			flushedSince: vi.fn().mockReturnValue(false),
+			mayKeep: vi.fn().mockReturnValue(true),
 			optimizeAndServeDefaultImage: vi.fn().mockResolvedValue(Buffer.from('default-image-data')),
 		} as any
 
@@ -237,6 +237,20 @@ describe('imageStreamService', () => {
 			expect(headerValue(res, 'Cache-Control')).toContain('max-age=86400')
 			expect(res.end).toHaveBeenCalledWith()
 			expect(cacheOp.execute).not.toHaveBeenCalled()
+		})
+
+		it('answers a copy it could have missed a flush of in full and uncacheable, never with 304', async () => {
+			const res = createMockResponse()
+			const cached = createProcessedImage('image-data')
+			primeHit(cached)
+			cacheOp.mayKeep.mockReturnValue(false)
+			const etag = generateWeakETag(cached.metadata.size, cached.metadata.dateCreated, cached.metadata.format)
+
+			await service.processAndStream(createContext(), createRequest(), res, createMockRequest({ 'if-none-match': etag }))
+
+			expect(res.status).not.toHaveBeenCalledWith(304)
+			expect(headerValue(res, 'Cache-Control')).toBe('no-store')
+			expect(res.end).toHaveBeenCalledWith(cached.data)
 		})
 
 		it('answers an If-Modified-Since at or after the creation time with 304', async () => {
@@ -343,7 +357,7 @@ describe('imageStreamService', () => {
 			// Whoever flushed the file purges the edge next, and would find the image
 			// back there if this late answer could be kept.
 			it('forbids every cache to keep an image whose original was flushed while it was made', async () => {
-				cacheOp.flushedSince.mockReturnValue(true)
+				cacheOp.mayKeep.mockReturnValue(false)
 				const res = createMockResponse()
 
 				const making = isolated.processAndStream(createContext(), createRequest(), res)
@@ -351,7 +365,7 @@ describe('imageStreamService', () => {
 				release()
 				await making
 
-				expect(cacheOp.flushedSince).toHaveBeenCalledWith(opCtx)
+				expect(cacheOp.mayKeep).toHaveBeenCalledWith(opCtx)
 				expect(res.header).toHaveBeenCalledWith('Cache-Control', 'no-store')
 				expect(res.end).toHaveBeenCalledWith(Buffer.from('before'))
 			})

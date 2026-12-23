@@ -8,6 +8,7 @@ import sharp from 'sharp'
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import MediaStreamModule from '#microservice/media-stream.module'
+import { whenHearing } from '../helpers/when-hearing.js'
 
 /**
  * End-to-end coverage for the core image-streaming endpoint.
@@ -71,6 +72,7 @@ describe('image streaming (e2e)', () => {
 
 		app = moduleFixture.createNestApplication()
 		await app.init()
+		await whenHearing(app)
 	})
 
 	afterAll(async () => {

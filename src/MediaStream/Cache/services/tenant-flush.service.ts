@@ -1,4 +1,4 @@
-import type { OnModuleDestroy, OnModuleInit } from '@nestjs/common'
+import type { OnModuleInit } from '@nestjs/common'
 import type { RedisConfig, RenditionStoreConfig } from '#microservice/Config/interfaces/app-config.interface'
 import type { CacheLayerName } from '../interfaces/cache-layer.interface.js'
 import { randomUUID } from 'node:crypto'
@@ -13,12 +13,14 @@ import { TenantDomainsService } from '#microservice/Validation/services/tenant-d
 import { imageNamespace } from '../utils/cache-namespace.util.js'
 import { MultiLayerCacheManager } from './multi-layer-cache.manager.js'
 import { RedisCacheService } from './redis-cache.service.js'
-import { FAILED_WRITE_GRACE_MS, RenditionStoreService } from './rendition-store.service.js'
+import { RenditionStoreService } from './rendition-store.service.js'
 import { FILE_HOLD_MS, TenantCacheEpochs } from './tenant-cache-epochs.service.js'
 
 const TENANT_FLUSH_CHANNEL = 'mediastream:tenant-flush'
 const FILE_FLUSH_CHANNEL = 'mediastream:file-flush'
 const FILE_FLUSH_ACK_CHANNEL = 'mediastream:file-flush-ack'
+/** A running file flush is kept under this key and its id, for a replica that subscribes after it was broadcast. */
+const FILE_FLUSH_KEY_PREFIX = 'file-flush:'
 
 /** For the acknowledgement to travel, on top of the writes it may have to wait for. */
 const ACK_MARGIN_MS = 1000
@@ -130,12 +132,14 @@ function isFileFlushAck(value: unknown): value is FileFlushAck {
  *    they are clean.
  *
  * **A replica that cannot hear** is not counted by `PUBLISH` and misses both
- * kinds of flush. It drops its memory tier when it loses the subscription and
- * keeps nothing until it has been subscribed again for one hold, by when every
- * file flush it missed is over.
+ * kinds of flush. It keeps nothing, and drops its memory tier when it loses the
+ * subscription (`onModuleInit`). A file flush is written to Redis before it is
+ * broadcast, and a replica that subscribes, for the first time or again, holds
+ * the files of the running ones before it keeps anything: it has either heard a
+ * flush or finds it there.
  */
 @Injectable()
-export class TenantFlushService implements OnModuleInit, OnModuleDestroy {
+export class TenantFlushService implements OnModuleInit {
 	private readonly instanceId = randomUUID()
 	private readonly tenantChannel: string
 	private readonly fileChannel: string
@@ -143,8 +147,8 @@ export class TenantFlushService implements OnModuleInit, OnModuleDestroy {
 	private readonly ackTimeoutMs: number
 	/** The file flushes this replica waits for, by id: what to do with the replica that acknowledged. */
 	private readonly acknowledged = new Map<string, (replica: string) => void>()
-	/** Ends the time in which nothing is kept, once the channels are back. */
-	private hearing?: NodeJS.Timeout
+	/** How often the flush channels were lost. */
+	private losses = 0
 
 	constructor(
 		configService: ConfigService,
@@ -160,36 +164,49 @@ export class TenantFlushService implements OnModuleInit, OnModuleDestroy {
 		this.tenantChannel = `${TENANT_FLUSH_CHANNEL}:${db}`
 		this.fileChannel = `${FILE_FLUSH_CHANNEL}:${db}`
 		this.fileAckChannel = `${FILE_FLUSH_ACK_CHANNEL}:${db}`
-		this.ackTimeoutMs = configService.get<RenditionStoreConfig>('renditions.store').writeTimeoutMs + FAILED_WRITE_GRACE_MS + ACK_MARGIN_MS
+		this.ackTimeoutMs = configService.get<RenditionStoreConfig>('renditions.store').writeTimeoutMs + ACK_MARGIN_MS
 	}
 
 	onModuleInit(): void {
-		this.listen(this.tenantChannel, isTenantFlushMessage, message => this.flushAsPeer(message))
-		this.listen(this.fileChannel, isFileFlushMessage, message => this.holdFiles(message))
-		this.listen(this.fileAckChannel, isFileFlushAck, async ({ flushId, replica }) => this.acknowledged.get(flushId)?.(replica))
 		this.redisCacheService.watchSubscriptions({
-			lost: () => {
-				clearTimeout(this.hearing)
-				this.tenantCacheEpochs.stopHearing()
-				CorrelatedLogger.warn('Flush channels lost: the memory tier is dropped and nothing is cached until they are back', TenantFlushService.name)
-				this.cacheManager.invalidateLayer('memory').catch((error: unknown) => {
-					CorrelatedLogger.error(`Could not drop the memory tier: ${errorMessage(error)}`, undefined, TenantFlushService.name)
-				})
-			},
-			restored: () => {
-				CorrelatedLogger.log(`Flush channels are back, caching again in ${FILE_HOLD_MS / 1000} s`, TenantFlushService.name)
-				// A file flush sent just before did not count this replica and may still
-				// be clearing the shared tiers: what is read from them now may be stale.
-				this.hearing = setTimeout(() => this.tenantCacheEpochs.hearAgain(), FILE_HOLD_MS).unref()
-				// A missed tenant flush may have been a suspension; a failed read is
-				// logged and retried by the service.
-				void this.tenantDomainsService.refresh()
-			},
+			lost: () => this.stopHearing(),
+			subscribed: () => this.hear(),
+		})
+		this.listen(this.tenantChannel, isTenantFlushMessage, message => this.flushAsPeer(message))
+		this.listen(this.fileChannel, isFileFlushMessage, message => this.acknowledgeFiles(message))
+		this.listen(this.fileAckChannel, isFileFlushAck, async ({ flushId, replica }) => this.acknowledged.get(flushId)?.(replica))
+	}
+
+	private stopHearing(): void {
+		this.losses++
+		if (!this.tenantCacheEpochs.isHearing) {
+			return
+		}
+		this.tenantCacheEpochs.stopHearing()
+		CorrelatedLogger.warn('Flush channels lost: the memory tier is dropped and nothing is cached until they are back', TenantFlushService.name)
+		this.cacheManager.invalidateLayer('memory').catch((error: unknown) => {
+			CorrelatedLogger.error(`Could not drop the memory tier: ${errorMessage(error)}`, undefined, TenantFlushService.name)
 		})
 	}
 
-	onModuleDestroy(): void {
-		clearTimeout(this.hearing)
+	/** Hold the files of every running flush, then start keeping again. */
+	private async hear(): Promise<void> {
+		const { losses } = this
+		for (const flush of await this.redisCacheService.getByPrefix<unknown>(FILE_FLUSH_KEY_PREFIX)) {
+			if (isFileFlushMessage(flush)) {
+				await this.holdFiles(flush)
+			}
+		}
+		if (losses !== this.losses) {
+			return
+		}
+		this.tenantCacheEpochs.hear()
+		CorrelatedLogger.log('Flush channels subscribed, caching', TenantFlushService.name)
+		if (losses > 0) {
+			// A missed tenant flush may have been a suspension; a failed read is
+			// logged and retried by the service.
+			void this.tenantDomainsService.refresh()
+		}
 	}
 
 	/**
@@ -234,6 +251,7 @@ export class TenantFlushService implements OnModuleInit, OnModuleDestroy {
 		const failures: string[] = []
 		// Every hold begins after this, so the shared tiers are clean before one ends.
 		const started = performance.now()
+		const { losses } = this
 
 		const { receivers, acknowledged } = await this.holdOnEveryReplica(tenantSchema, sourceIds)
 		if (receivers === 0) {
@@ -254,6 +272,11 @@ export class TenantFlushService implements OnModuleInit, OnModuleDestroy {
 		}
 		if (performance.now() - started >= FILE_HOLD_MS) {
 			failures.push(`hold: the shared tiers were cleared after more than ${FILE_HOLD_MS} ms, when replicas may read them again`)
+		}
+
+		if (losses !== this.losses) {
+			// Redis itself may have gone, and the record of this flush with it.
+			failures.push('subscription: lost during the flush, a replica that lost it too may have read the shared tiers')
 		}
 
 		if (failures.length > 0) {
@@ -285,7 +308,7 @@ export class TenantFlushService implements OnModuleInit, OnModuleDestroy {
 			}
 		})
 		try {
-			receivers = await this.broadcast<FileFlushMessage>(this.fileChannel, { tenantSchema, sourceIds, flushId })
+			receivers = await this.announce({ tenantSchema, sourceIds, flushId })
 			if (replicas.size < receivers) {
 				await everyone.promise
 			}
@@ -297,14 +320,30 @@ export class TenantFlushService implements OnModuleInit, OnModuleDestroy {
 		}
 	}
 
+	/** Record the flush for a replica that subscribes later, then broadcast it. */
+	private async announce(message: FileFlushMessage): Promise<number> {
+		try {
+			await this.redisCacheService.set(`${FILE_FLUSH_KEY_PREFIX}${message.flushId}`, message, FILE_HOLD_MS / 1000)
+		}
+		catch (error: unknown) {
+			CorrelatedLogger.warn(`Could not record a file flush: ${errorMessage(error)}`, TenantFlushService.name)
+			return 0
+		}
+		return this.broadcast(this.fileChannel, message)
+	}
+
 	/** This replica's part of a file flush. One that fails is not acknowledged, which the replica that took the flush reports. */
-	private async holdFiles({ tenantSchema, sourceIds, flushId }: FileFlushMessage): Promise<void> {
+	private async acknowledgeFiles(message: FileFlushMessage): Promise<void> {
+		await this.holdFiles(message)
+		await this.renditionStore.sourceWritesLanded(message.tenantSchema, message.sourceIds)
+		await this.broadcast<FileFlushAck>(this.fileAckChannel, { flushId: message.flushId, replica: this.instanceId })
+	}
+
+	private async holdFiles({ tenantSchema, sourceIds }: FileFlushMessage): Promise<void> {
 		for (const sourceId of sourceIds) {
 			this.tenantCacheEpochs.holdSource(tenantSchema, sourceId)
 		}
 		await this.cacheManager.invalidateSources(imageNamespace(tenantSchema), sourceIds, 'memory')
-		await this.renditionStore.sourceWritesLanded(tenantSchema, sourceIds)
-		await this.broadcast<FileFlushAck>(this.fileAckChannel, { flushId, replica: this.instanceId })
 	}
 
 	/** The tenant feed, then the store, then each layered tier bottom-up, advancing the epoch before each; never stops at a failing step. */
