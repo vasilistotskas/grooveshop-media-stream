@@ -14,6 +14,7 @@ const SUSPICIOUS_PATTERNS: readonly RegExp[] = [
 	/insert\s{1,5}into/i,
 	/delete\s{1,5}from/i,
 
+	/(?:^|\/)\.\.(?:\/|$)/,
 	/\.\.\//,
 	/\.\.\\/,
 	/\.\.\\\\/,
@@ -40,18 +41,17 @@ const SUSPICIOUS_PATTERNS: readonly RegExp[] = [
 /** Upload filenames carry random suffixes (`__ytXSDgf`), so image names skip the entropy test. */
 const IMAGE_EXTENSION_RE = /\.(?:jpe?g|png|gif|webp|svg|bmp|tiff?|ico|avif)$/i
 
-/** Patterns are tested on a prefix so a huge value cannot turn matching into a DoS. */
-const PATTERN_TEST_MAX_LENGTH = 5000
 const ENTROPY_MIN_LENGTH = 20
-const ENTROPY_MAX_LENGTH = 1000
-const ENTROPY_SAMPLE_LENGTH = 500
-const ENTROPY_MAX_DISTINCT_CHARS = 256
 const ENTROPY_THRESHOLD_BITS = 4.5
 
 /**
  * Detects injection, traversal and encoded-payload shapes in route parameters.
  * Every parameter reaching the image pipeline is a string, so this is a
  * string check only.
+ *
+ * A value is read whole, and one longer than `validation.maxStringLength` is
+ * refused. Every pattern bounds its repetitions, so the longest value costs
+ * time in proportion to its length.
  */
 @Injectable()
 export class SecurityCheckerService {
@@ -71,10 +71,7 @@ export class SecurityCheckerService {
 			return true
 		}
 
-		const sample = input.length > PATTERN_TEST_MAX_LENGTH
-			? input.substring(0, PATTERN_TEST_MAX_LENGTH)
-			: input
-		const matched = SUSPICIOUS_PATTERNS.find(pattern => pattern.test(sample))
+		const matched = SUSPICIOUS_PATTERNS.find(pattern => pattern.test(input))
 		if (matched) {
 			CorrelatedLogger.warn(`Suspicious pattern detected: ${matched.source}`, SecurityCheckerService.name)
 			return true
@@ -112,7 +109,7 @@ export class SecurityCheckerService {
 	}
 
 	private hasHighEntropy(value: string): boolean {
-		if (value.length < ENTROPY_MIN_LENGTH || value.length > ENTROPY_MAX_LENGTH) {
+		if (value.length < ENTROPY_MIN_LENGTH) {
 			return false
 		}
 
@@ -120,22 +117,14 @@ export class SecurityCheckerService {
 			return false
 		}
 
-		const sample = value.length > ENTROPY_SAMPLE_LENGTH
-			? value.substring(0, ENTROPY_SAMPLE_LENGTH)
-			: value
-
 		const charCount = new Map<string, number>()
-		for (const char of sample) {
+		for (const char of value) {
 			charCount.set(char, (charCount.get(char) ?? 0) + 1)
-		}
-
-		if (charCount.size > ENTROPY_MAX_DISTINCT_CHARS) {
-			return false
 		}
 
 		let entropy = 0
 		for (const count of charCount.values()) {
-			const probability = count / sample.length
+			const probability = count / value.length
 			entropy -= probability * Math.log2(probability)
 		}
 

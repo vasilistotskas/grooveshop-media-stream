@@ -120,6 +120,53 @@ describe('securityCheckerService', () => {
 			}
 		})
 
+		it('should detect a parent-folder segment wherever it stands', () => {
+			for (const input of [
+				'..',
+				'../a.png',
+				'products/..',
+				'products/../a.png',
+				'products//..//a.png',
+			]) {
+				expect(service.checkForMaliciousContent(input)).toBe(true)
+			}
+		})
+
+		it('should allow dots that are part of a name', () => {
+			for (const input of [
+				'products/a..b.png',
+				'products/..a.png',
+				'./products/a.png',
+			]) {
+				expect(service.checkForMaliciousContent(input)).toBe(false)
+			}
+		})
+
+		it('should read a value whole, up to the longest one it accepts', () => {
+			const longest = (end: string): string => `${'a'.repeat(10000 - end.length)}${end}`
+
+			for (const end of [
+				'/../b.png',
+				'/..',
+				'..\\b.png',
+				'<script>',
+				'; rm -rf /',
+				' union select',
+				'$where',
+			]) {
+				expect(service.checkForMaliciousContent(longest(end))).toBe(true)
+			}
+			expect(service.checkForMaliciousContent(longest('/b.png'))).toBe(false)
+		})
+
+		it('should measure the entropy of a value whole, whatever its length', () => {
+			const payload = 'SGVsbG8gV29ybGQhIFRoaXMgaXMgYSB0ZXN0IHN0cmluZyB3aXRoIGhpZ2ggZW50cm9weQ=='
+
+			expect(service.checkForMaliciousContent(payload.repeat(20))).toBe(true)
+			expect(service.checkForMaliciousContent(`${'a'.repeat(500)}${payload.repeat(100)}`)).toBe(true)
+			expect(service.checkForMaliciousContent('a'.repeat(5000))).toBe(false)
+		})
+
 		it('should detect excessively long strings', () => {
 			const longString = 'a'.repeat(15000)
 			expect(service.checkForMaliciousContent(longString)).toBe(true)
