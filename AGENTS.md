@@ -62,9 +62,9 @@ Scheduled tasks use `@nestjs/schedule`'s `SchedulerRegistry.addCronJob()` with c
 - `utils/error-message.util.ts` — `errorMessage(err)`; never `(err as Error).message` on a caught value
 - `utils/runtime-env.util.ts` — `nodeEnv()/isProduction()/isTest()`; the only reader of `NODE_ENV`
 - `utils/storage-path.util.ts` — `storageDirectory(configService)`; every class that touches the scratch directory (`CACHE_FILE_DIRECTORY`: downloads in flight and the fallback image's renditions, not a cache) resolves it here
-- `utils/percent-decode.util.ts`, `utils/bytes.util.ts`, `utils/ip.util.ts`, `utils/tenant-path.util.ts`, `utils/etag.util.ts`
+- `utils/percent-decode.util.ts`, `utils/bytes.util.ts`, `utils/ip.util.ts`, `utils/tenant-path.util.ts`, `utils/etag.util.ts`, `utils/upload-source.util.ts` (an upload's path: from its URL, from Django's name for it, one spelling), `utils/source-identity.util.ts`
 - `Cache/utils/cache-namespace.util.ts` — `imageNamespace(tenant)`, `cacheKey`, `keyNamespacePrefix`, `IMAGE_KEY_PATTERN`
-- `errors/media-stream.errors.ts` — `MediaStreamError` hierarchy (`InvalidRequestError` 400, `CircuitBreakerOpenError` 503, `TenantFlushIncompleteError` 503, `TenantSuspendedError` 503, `UpstreamResourceTooLargeError` 502, `UnsupportedSourceFormatError` 502, `SvgSanitizationError` 502, `DefaultImageFallbackError` 500) plus the `API/exceptions/*` fetch/store exceptions. Control flow uses `instanceof`, never message matching
+- `errors/media-stream.errors.ts` — `MediaStreamError` hierarchy (`InvalidRequestError` 400, `CircuitBreakerOpenError` 503, `TenantFlushIncompleteError` 503, `FileFlushIncompleteError` 503, `TenantSuspendedError` 503, `UpstreamResourceTooLargeError` 502, `UnsupportedSourceFormatError` 502, `SvgSanitizationError` 502, `DefaultImageFallbackError` 500) plus the `API/exceptions/*` fetch/store exceptions. Control flow uses `instanceof`, never message matching
 
 ### Path Aliases
 
@@ -80,15 +80,16 @@ Scheduled tasks use `@nestjs/schedule`'s `SchedulerRegistry.addCronJob()` with c
 
 Every uploaded-media URL carries the tenant segment; `media/uploads/…` (no tenant segment) matches no route and 404s.
 
-**Cache namespace**: keys are stored as `image:{tenantSchema}:{uuid}` in memory and Redis (`imageNamespace()`), which allows SCAN-based per-tenant invalidation via `MultiLayerCacheManager.invalidateNamespace('image:acme')`.
+**Cache namespace**: keys are stored as `image:{tenantSchema}:{source}_{rendition}` (two UUIDs; the first is the same for every rendition of one file, `utils/source-identity.util.ts`) in memory and Redis (`imageNamespace()`), which allows SCAN-based per-tenant invalidation via `MultiLayerCacheManager.invalidateNamespace('image:acme')`.
 
 **`VALIDATION_ALLOWED_DOMAINS`**: the built-in default is deployment-neutral (loopback + in-cluster Service names). Public hostnames are deployment data and arrive via this env var; tenant storefront hosts arrive via `TenantDomainsService`.
 
-### Per-Tenant Cache Flush
+### Cache Flush: a Tenant, or Single Files
 
 `POST /admin/cache/flush-tenant` (`x-internal-secret: <INTERNAL_ADMIN_SECRET>`, body `{ "tenantSchema": "acme" }`) re-reads Django's tenant feed, clears tiers bottom-up (rendition store → Redis → memory), and broadcasts over Redis pub/sub (`mediastream:tenant-flush:{REDIS_DB}`) to clear every replica.
 `TenantCacheEpochs` fences in-flight writes and backfills so pre-flush reads never repopulate a cleared tier. The replica that takes the request answers 503 `TENANT_FLUSH_INCOMPLETE` when one of its own tiers or its feed re-read failed, so Django retries; a peer's failure is not reported back (pub/sub is fire-and-forget).
-See [docs/caching.md](docs/caching.md) for the full flush protocol, response shape, and epoch fencing details.
+`POST /admin/cache/flush-files` (same guard, body `{ "tenantSchema": "acme", "files": ["uploads/users/a.png"] }`, at most 50) does the same for the copies of the named files only, found by key prefix without reading the store's other renditions; 503 `FILE_FLUSH_INCOMPLETE`, also when no replica heard the broadcast. File names stay out of its logs, errors and broadcast: one can hold a person's name.
+See [docs/caching.md](docs/caching.md) for the full flush protocol, response shapes, and epoch fencing details.
 
 ### Image Sources
 

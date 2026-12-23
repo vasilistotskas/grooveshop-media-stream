@@ -27,7 +27,7 @@ Review code changes for security vulnerabilities specific to this image processi
 - Format-specific limits in `MAX_FILE_SIZES` (`common/constants/image-limits.constant.ts`), keyed on the sniffed format
 
 ### 3. Cache Poisoning & Redis Injection
-- Cache keys from `Cache/utils/cache-namespace.util.ts` (`image:{tenantSchema}:{uuid}`, the uuid derived from the request by `GenerateResourceIdentityFromRequestJob`)
+- Cache keys from `Cache/utils/cache-namespace.util.ts` (`image:{tenantSchema}:{source}_{rendition}`, two UUIDs derived from the request by `GenerateResourceIdentityFromRequestJob`)
 - Redis command injection through unsanitized cache keys
 - Binary serialization format integrity (0x00 marker + 4-byte metadata length)
 - Negative cache bypass attempts

@@ -28,7 +28,9 @@ behind basic auth).
   storefront asks for are learned and answered exactly, and a cron renders every upload's
   renditions ahead of traffic ([`docs/renditions.md`](docs/renditions.md)).
 - Per-tenant cache flush across every replica (`POST /admin/cache/flush-tenant`, broadcast over
-  Redis pub/sub), which Django calls when a store is suspended, reactivated or deleted.
+  Redis pub/sub), which Django calls when a store is suspended, reactivated or deleted, and a flush
+  of the copies of single files (`POST /admin/cache/flush-files`) for one that must not be served
+  any more, such as a removed profile photo.
 - Input hardening: request validation, a host allowlist for upstream fetches (static list plus
   Django's tenant-domain feed), source-format sniffing with per-format size limits, SVG
   sanitisation, no upstream redirects.
@@ -97,7 +99,7 @@ Run one file with `pnpm exec vitest run <path-to-spec> --no-coverage`.
 ```text
 src/MediaStream/
 ├── API/          # Image controller, request validation, URL building, streaming
-├── Cache/        # Memory, Redis and rendition-store tiers, the image cache operation, tenant flush
+├── Cache/        # Memory, Redis and rendition-store tiers, the image cache operation, tenant and file flush
 ├── Config/       # Schema-built configuration, validated at startup
 ├── Correlation/  # Correlation ids, timing, per-request log record
 ├── Health/       # Health endpoints and indicators
@@ -124,7 +126,7 @@ GitHub Container Registry. The cluster runs the version pinned in the GitOps rep
 ## Documentation
 
 - [`docs/`](docs/), published on the docs site:
-  [`caching.md`](docs/caching.md) (the memory and Redis tiers, the per-tenant flush),
+  [`caching.md`](docs/caching.md) (the memory and Redis tiers, the flush of a tenant or of single files),
   [`processing-pipeline.md`](docs/processing-pipeline.md) (from request to processed image),
   [`observability.md`](docs/observability.md) (request logs and metrics),
   [`renditions.md`](docs/renditions.md) (presets, the rendition store, pre-generation),

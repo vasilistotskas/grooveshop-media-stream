@@ -150,9 +150,11 @@ Changing the ladder re-keys the renditions it changes and needs no
 Behind the memory and Redis tiers, every rendition is kept in an
 **S3-compatible bucket** (Cloudflare R2): one object per rendition,
 `{tenant}/{id}`, holding the image envelope (metadata JSON plus bytes, the
-same form Redis holds). Every replica shares it, it survives a restart or a
-deploy, and it does not depend on a node. A store hit refills memory and
-Redis.
+same form Redis holds). The id starts with the source file's own, so one
+file's renditions are one short listing
+([Resource ids](caching.md#resource-ids)). Every replica shares it, it
+survives a restart or a deploy, and it does not depend on a node. A store hit
+refills memory and Redis.
 
 **It never holds up a request.** The failure to design out is a hung call: a stalled
 network-filesystem operation holds a libuv thread, and Sharp uses the same
@@ -186,6 +188,9 @@ which do not use that pool, and every call is bounded:
   retries. Every replica sweeps (it is idempotent), and each advances its own
   flush epoch first, so the fencing of in-flight writes is unchanged: a store
   write that a flush overtakes deletes itself.
+- A flush of single files lists and deletes `{tenant}/{source}_` for each, on
+  the same terms (503 `FILE_FLUSH_INCOMPLETE`), and stops at the first eight
+  files the store does not answer about.
 - Objects expire by a **lifecycle rule on the bucket** (180 days, the
   private TTL), not by the service. There is no cleanup cron, no inventory, no
   access counting and no cache warming: the memory tier fills on demand and a
