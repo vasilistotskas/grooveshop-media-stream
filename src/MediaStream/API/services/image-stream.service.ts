@@ -5,10 +5,12 @@ import type { ImageProcessingContext } from '../types/image-source.types.js'
 import { Injectable } from '@nestjs/common'
 import UnableToFetchResourceException from '#microservice/API/exceptions/unable-to-fetch-resource.exception'
 import CacheImageResourceOperation from '#microservice/Cache/operations/cache-image-resource.operation'
+import { PROFILE_PHOTO_CACHE_SECONDS } from '#microservice/common/constants/profile-photo.constant'
 import { CircuitBreakerOpenError, DefaultImageFallbackError, isRejectedSource, ProcessingOverloadedError, ProcessingTimeoutError } from '#microservice/common/errors/media-stream.errors'
 import { getMimeType } from '#microservice/common/utils/content-negotiation.util'
 import { errorMessage } from '#microservice/common/utils/error-message.util'
 import { checkETagMatch, checkIfModifiedSince, formatLastModified, generateWeakETag } from '#microservice/common/utils/etag.util'
+import { isProfilePhoto, profilePhotoTimeLeft } from '#microservice/common/utils/profile-photo.util'
 import { sizeKey } from '#microservice/common/utils/rendition.util'
 import { RequestDeduplicator } from '#microservice/common/utils/request-deduplication.util'
 import { currentImageRequest } from '#microservice/Correlation/utils/image-request-log.util'
@@ -39,6 +41,23 @@ import CacheImageRequest from '../dto/cache-image-request.dto.js'
 function buildCacheControl(publicTTLms: number): string {
 	const maxAge = Math.floor((publicTTLms || 0) / 1000)
 	return `max-age=${maxAge}, s-maxage=${maxAge}, public, immutable, stale-while-revalidate=604800, stale-if-error=2592000`
+}
+
+/**
+ * What a cache may keep of an image, and for how long. A profile photo has
+ * `PROFILE_PHOTO_CACHE_SECONDS` at most and no stale time: `s-maxage` tells
+ * Cloudflare to ask again once it is over, also when this service is down.
+ */
+function cachingOf(request: CacheImageRequest, metadata: ResourceMetaData): { cacheControl: string, lifetimeMs: number } {
+	const publicTTL = metadata.publicTTL || 0
+	if (!isProfilePhoto(request.resourceTarget)) {
+		return {
+			cacheControl: buildCacheControl(publicTTL),
+			lifetimeMs: publicTTL,
+		}
+	}
+	const seconds = Math.min(Math.floor(publicTTL / 1000), PROFILE_PHOTO_CACHE_SECONDS)
+	return { cacheControl: `max-age=${seconds}, s-maxage=${seconds}, public, immutable`, lifetimeMs: seconds * 1000 }
 }
 
 function etagFor(metadata: ResourceMetaData): string {
@@ -81,7 +100,7 @@ export class ImageStreamService {
 						log.cache = opCtx.cacheTier ?? undefined
 						log.outcome = 'not_modified'
 					}
-					this.send304Response(res, headers)
+					this.send304Response(res, request, headers)
 					return
 				}
 
@@ -90,7 +109,7 @@ export class ImageStreamService {
 					if (log) {
 						log.cache = opCtx.cacheTier ?? undefined
 					}
-					this.send(res, opCtx.cached)
+					this.send(res, request, opCtx.cached)
 					return
 				}
 			}
@@ -110,7 +129,13 @@ export class ImageStreamService {
 				log.cache = 'miss'
 				log.coalesced = leads ? undefined : true
 			}
-			this.send(res, await shared)
+			const image = await shared
+			// A copy found in a cache was checked when it was read; this one may have
+			// been long in the making, whatever the timeouts of its steps are.
+			if (isProfilePhoto(request.resourceTarget) && profilePhotoTimeLeft(image.metadata) <= 0) {
+				throw new ProcessingTimeoutError({ correlationId, reason: 'profile photo older than its lifetime' })
+			}
+			this.send(res, request, image)
 		}
 		catch (error: unknown) {
 			await this.handleStreamError(error, request, res, correlationId)
@@ -138,19 +163,19 @@ export class ImageStreamService {
 		return false
 	}
 
-	private send304Response(res: Response, headers: ResourceMetaData): void {
+	private send304Response(res: Response, request: CacheImageRequest, headers: ResourceMetaData): void {
 		res
 			.status(304)
 			.header('ETag', etagFor(headers))
-			.header('Cache-Control', buildCacheControl(headers.publicTTL || 0))
+			.header('Cache-Control', cachingOf(request, headers).cacheControl)
 			.end()
 
 		CorrelatedLogger.debug('Sent 304 Not Modified response', ImageStreamService.name)
 	}
 
 	/** Write the caching/validation headers and the image bytes. */
-	private send(res: Response, { data, metadata }: ProcessedImage): void {
-		const publicTTL = metadata.publicTTL || 0
+	private send(res: Response, request: CacheImageRequest, { data, metadata }: ProcessedImage): void {
+		const { cacheControl, lifetimeMs } = cachingOf(request, metadata)
 		const log = currentImageRequest()
 		if (log) {
 			log.outcome = 'ok'
@@ -160,8 +185,8 @@ export class ImageStreamService {
 
 		res
 			.header('Content-Length', String(data.length))
-			.header('Cache-Control', buildCacheControl(publicTTL))
-			.header('Expires', new Date(Date.now() + publicTTL).toUTCString())
+			.header('Cache-Control', cacheControl)
+			.header('Expires', new Date(Date.now() + lifetimeMs).toUTCString())
 			.header('ETag', etagFor(metadata))
 			.header('Last-Modified', formatLastModified(metadata.dateCreated))
 			.header('X-Content-Type-Options', 'nosniff')

@@ -13,6 +13,19 @@ Two registered layers, checked in priority order: Memory (node-cache, priority 1
 
 There is no access counting and no cache warming. The memory and Redis tiers fill on demand (a store hit is one GET), and the bucket's lifecycle rule, not the service, expires objects. Pre-generation writes the store only (`OperationContext.storeOnly`): a rendition made before anyone asked would push visitors' entries out of both tiers.
 
+## Profile Photos
+
+A profile photo its owner removes has to disappear, copies included. Files under a tenant's `uploads/users/` are therefore kept differently from every other image (`common/utils/profile-photo.util.ts`):
+
+- **A copy may be handed out for five minutes** (`PROFILE_PHOTO_LIFETIME_MS`) from when its original was asked for. The time is stamped before the request to the upstream goes out (`originalRequestedAt` in the metadata) and travels with the copy, so moving it from Redis to memory starts nothing anew. It is checked whenever a copy is handed out, on every tier's hit and on an image just made, so neither a tier's own TTL nor a slow download, queue or encode can stretch it: an image that took longer to make is answered 503 like any other timeout.
+- **Memory and Redis only.** The rendition store is neither read nor written for them, and pre-generation skips the folder. A photo is made again when it is asked for after that, so about once an hour for each size in use.
+- **Cloudflare keeps a photo for an hour at most** (`PROFILE_PHOTO_CACHE_SECONDS`: `max-age` and `s-maxage`, on a 200 and a 304, without `stale-while-revalidate` and `stale-if-error`), and so does a browser, unless the zone's Browser Cache TTL is longer: Cloudflare raises a shorter `max-age` to it. `s-maxage` also keeps Cloudflare from serving an expired copy while this service is down. Django's purge makes a removal quicker than that.
+- **One address.** The storefront writes a photo's path with each segment percent-encoded once, none empty or `.`, and Django purges that path. One that arrives here in another form is a 400 (`RequestValidatorService.validateProfilePhotoAddress`). Every other image keeps all its spellings.
+
+The time is there for Django (`grooveshop-django-api`, `src/user/services/photo_removal.py`). From its first release with `PURGE_DELAY` in that file, it deletes the original, waits longer than a copy can live, and purges the edge, which then finds nothing here to fetch again; the releases before it flush the whole tenant for a removed photo. With the wait, no call to this service is needed, and a replica that is cut off, restarting or slow changes nothing. The one assumption is that the clocks of the pods and of Django agree to well within the margin that wait adds. Raise the time there before raising it here, and roll Django back first, this service only once that rollout has finished: a release of it before the rule keeps photos like any image.
+
+Copies stored by a release before this rule are never read again. Their bytes stay in the bucket until its lifecycle rule or a tenant flush removes them.
+
 ## Per-Tenant Cache Flush
 
 ```http

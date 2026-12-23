@@ -204,6 +204,7 @@ export default class MediaStreamImageController {
 			}
 
 			this.requestValidatorService.validateRequest(context)
+			this.requestValidatorService.validateProfilePhotoAddress(req.path, context)
 
 			// Before any cache tier is read, so a suspended store's copies
 			// already cached in memory, Redis or on disk are not served either.

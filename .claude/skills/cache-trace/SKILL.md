@@ -23,6 +23,10 @@ Use when debugging cache hit/miss behavior, stale entries, the rendition store o
 3. On hit from a lower-priority layer, fire-and-forget `backfillLayers()` to populate higher-priority layers, **preserving the source layer's remaining TTL** (`sourceLayer.getTtl(key)`).
 4. **Backfill MUST stay non-awaited** — awaiting it serializes every cache hit on the slowest layer. See performance-analyzer guidance.
 
+## Profile Photos
+
+Files under `uploads/users/` are never in the rendition store, and a copy older than five minutes (`originalRequestedAt` in its metadata) is a miss whatever tier holds it: a repeated `miss` for one is expected (`docs/caching.md`, "Profile Photos").
+
 ## Negative Caching
 
 - Where: `ResourceFetcher` (`Cache/operations/resource-fetcher.service.ts`), stored under `negative:{resourceId}` in the tenant's `image:` namespace.

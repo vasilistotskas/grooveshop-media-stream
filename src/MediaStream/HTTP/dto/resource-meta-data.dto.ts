@@ -17,6 +17,8 @@ export default class ResourceMetaData {
 	accessCount: number = 0
 	/** Tenant the resource belongs to; cache warming rebuilds the `image:{tenantSchema}` namespace from it. */
 	tenantSchema: string = PUBLIC_TENANT_SCHEMA
+	/** When the original was asked for (epoch milliseconds); on copies of profile photos only (`profilePhotoTimeLeft`). */
+	originalRequestedAt?: number
 
 	constructor(data?: Partial<ResourceMetaData>) {
 		Object.assign(this, data)

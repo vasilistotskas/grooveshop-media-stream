@@ -13,6 +13,7 @@ import UnableToFetchResourceException from '#microservice/API/exceptions/unable-
 import { PUBLIC_TENANT_SCHEMA } from '#microservice/common/constants/tenant.constant'
 import { BackgroundYieldError, isRejectedSource, MediaStreamError, ProcessingOverloadedError } from '#microservice/common/errors/media-stream.errors'
 import { errorMessage } from '#microservice/common/utils/error-message.util'
+import { isProfilePhoto, profilePhotoTimeLeft } from '#microservice/common/utils/profile-photo.util'
 import { storageDirectory } from '#microservice/common/utils/storage-path.util'
 import { uploadedSourcePath, uploadKind } from '#microservice/common/utils/upload-source.util'
 import { ConfigService } from '#microservice/Config/config.service'
@@ -142,6 +143,7 @@ export default class CacheImageResourceOperation {
 	 * Whether a valid copy exists: one layered cache lookup (the manager records
 	 * that tier's metrics), then the rendition store. A store that is off, down
 	 * or slow is a miss. On a hit `ctx.cached` and `ctx.metaData` hold the copy.
+	 * A profile photo is never read from the store, which keeps none.
 	 */
 	async checkResourceExists(ctx: OperationContext): Promise<boolean> {
 		PerformanceTracker.startPhase('resource_exists_check')
@@ -155,7 +157,7 @@ export default class CacheImageResourceOperation {
 					CorrelatedLogger.warn(`Corrupted cache data found, deleting: ${ctx.id}`, CacheImageResourceOperation.name)
 					await this.cacheManager.delete(namespace, ctx.id)
 				}
-				else if (this.isFresh(cached.metadata)) {
+				else if (this.isFresh(ctx, cached.metadata)) {
 					CorrelatedLogger.debug(`Resource found in cache and is valid: ${ctx.id}`, CacheImageResourceOperation.name)
 					ctx.cached = cached
 					ctx.metaData = cached.metadata
@@ -169,9 +171,14 @@ export default class CacheImageResourceOperation {
 				}
 			}
 
+			if (isProfilePhoto(ctx.request.resourceTarget)) {
+				PerformanceTracker.endPhase('resource_exists_check')
+				return false
+			}
+
 			const stored = await this.renditionStore.get(ctx.request.tenantSchema, ctx.id)
 			PerformanceTracker.endPhase('resource_exists_check')
-			if (!stored || typeof stored.metadata?.dateCreated !== 'number' || stored.metadata.version !== resourceMetaVersion || !this.isFresh(stored.metadata)) {
+			if (!stored || typeof stored.metadata?.dateCreated !== 'number' || stored.metadata.version !== resourceMetaVersion || !this.isFresh(ctx, stored.metadata)) {
 				return false
 			}
 
@@ -278,8 +285,10 @@ export default class CacheImageResourceOperation {
 		}
 	}
 
-	private isFresh(metadata: ResourceMetaData): boolean {
-		return metadata.dateCreated + metadata.privateTTL > Date.now()
+	private isFresh(ctx: OperationContext, metadata: ResourceMetaData): boolean {
+		return isProfilePhoto(ctx.request.resourceTarget)
+			? profilePhotoTimeLeft(metadata) > 0
+			: metadata.dateCreated + metadata.privateTTL > Date.now()
 	}
 
 	/**
@@ -320,11 +329,25 @@ export default class CacheImageResourceOperation {
 			return
 		}
 
+		if (isProfilePhoto(ctx.request.resourceTarget)) {
+			await this.persistProfilePhoto(ctx, processed)
+			return
+		}
+
 		if (!ctx.storeOnly) {
 			await this.cacheManager.set(imageNamespace(ctx.request.tenantSchema), ctx.id, processed, this.privateTtl)
 		}
 		ctx.stored = this.writeToStore(ctx, processed)
 		if (this.flushedSince(ctx)) {
+			await this.discardIfFlushed(ctx)
+		}
+	}
+
+	/** Memory and Redis only, for what is left of its time; reads check that time again, whatever the tiers do with theirs. */
+	private async persistProfilePhoto(ctx: OperationContext, processed: ProcessedImage): Promise<void> {
+		const secondsLeft = Math.floor(profilePhotoTimeLeft(processed.metadata) / 1000)
+		if (secondsLeft > 0) {
+			await this.cacheManager.set(imageNamespace(ctx.request.tenantSchema), ctx.id, processed, secondsLeft)
 			await this.discardIfFlushed(ctx)
 		}
 	}
@@ -361,6 +384,7 @@ export default class CacheImageResourceOperation {
 			const resourceTempPath = this.getResourceTempPath(ctx)
 			// The fetcher sniffs the real format from the bytes; it decides both
 			// the size limit and which pipeline runs.
+			const originalRequestedAt = Date.now()
 			const source = await this.resourceFetcher.fetchToTempFile(ctx.request, ctx.id, resourceTempPath)
 			this.metricsService.recordImageInput(source.format, source.bytes)
 			this.logDecodeStart(ctx)
@@ -372,6 +396,10 @@ export default class CacheImageResourceOperation {
 				processed = source.format === 'svg'
 					? await this.imageFormatProcessor.processSvg(resourceTempPath, ctx.request.resizeOptions, tenantSchema)
 					: await this.imageFormatProcessor.processRaster(resourceTempPath, ctx.request.resizeOptions, tenantSchema)
+
+				if (isProfilePhoto(ctx.request.resourceTarget)) {
+					processed.metadata.originalRequestedAt = originalRequestedAt
+				}
 
 				// Caching is best effort: the image is already made, and a cache that
 				// cannot be written must cost the next request an encode, not turn this

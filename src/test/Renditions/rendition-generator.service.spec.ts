@@ -170,6 +170,23 @@ describe('renditionGeneratorService', () => {
 			expect(metrics.setRenditionBacklog).toHaveBeenCalledWith(1)
 		})
 
+		it('leaves profile photos alone: the store keeps none', async () => {
+			scanner.scan.mockResolvedValue([
+				{ tenantSchema: 'acme', source: 'users/a.png' },
+			])
+			catalogueService.learn.mockResolvedValue(new Map([
+				[
+					'users',
+					[
+						options(672),
+					],
+				],
+			]))
+
+			await expect(build().runCycle()).resolves.toMatchObject({ pending: 0 })
+			expect(operation.setup).not.toHaveBeenCalled()
+		})
+
 		it('builds the request a visitor would have made, for the upload\'s own tenant and upstream URL', async () => {
 			await build().runCycle()
 

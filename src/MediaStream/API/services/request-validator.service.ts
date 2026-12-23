@@ -12,6 +12,7 @@ import {
 } from '#microservice/common/constants/image-limits.constant'
 import { TENANT_SCHEMA_PATTERN } from '#microservice/common/constants/tenant.constant'
 import { InvalidRequestError } from '#microservice/common/errors/media-stream.errors'
+import { isProfilePhotoAddress, isProfilePhotoPath } from '#microservice/common/utils/profile-photo.util'
 import { CorrelatedLogger } from '#microservice/Correlation/utils/logger.util'
 import { ResourceValidationService } from '#microservice/Validation/services/resource-validation.service'
 import { SecurityCheckerService } from '#microservice/Validation/services/security-checker.service'
@@ -71,6 +72,18 @@ export class RequestValidatorService {
 		this.validateNumericParameters(params, correlationId)
 
 		CorrelatedLogger.debug(`Request validation passed (params: ${JSON.stringify(params)})`, RequestValidatorService.name)
+	}
+
+	/**
+	 * A profile photo has one address, the one Django purges. `requestPath` is
+	 * the path as it was sent, not decoded. Every other image keeps all its
+	 * spellings.
+	 */
+	validateProfilePhotoAddress(requestPath: string, { params, correlationId }: ImageProcessingContext): void {
+		const { tenantSchema, imagePath } = params
+		if (tenantSchema !== undefined && imagePath !== undefined && isProfilePhotoPath(imagePath) && !isProfilePhotoAddress(requestPath, tenantSchema, imagePath)) {
+			throw new InvalidRequestError('Invalid imagePath parameter: not the address of a profile photo', { correlationId, imagePath })
+		}
 	}
 
 	/** The built upstream URL must be http(s) on an allowed host (SSRF guard). */

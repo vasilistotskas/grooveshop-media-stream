@@ -52,6 +52,7 @@ describe('mediaStreamImageController', () => {
 
 		mockRequestValidatorService = {
 			validateRequest: vi.fn(),
+			validateProfilePhotoAddress: vi.fn(),
 			validateUrl: vi.fn(),
 		} as any
 
