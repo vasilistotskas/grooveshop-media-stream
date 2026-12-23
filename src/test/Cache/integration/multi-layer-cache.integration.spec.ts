@@ -259,7 +259,7 @@ describe('multiLayerCacheManager Integration', () => {
 
 	describe('invalidation', () => {
 		it('should invalidate namespace by deleting keys with prefix', async () => {
-			// deleteByPrefix is called on the cache layers (MemoryCacheLayer, RedisCacheLayer)
+			// deleteByPrefixes is called on the cache layers (MemoryCacheLayer, RedisCacheLayer)
 			// The layers use the underlying service methods internally
 			await cacheManager.invalidateNamespace('image', 'memory')
 

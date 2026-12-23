@@ -19,7 +19,7 @@ function createMockLayer(name: string, priority: number): MockedObject<CacheLaye
 		set: vi.fn().mockResolvedValue(undefined),
 		delete: vi.fn().mockResolvedValue(undefined),
 		exists: vi.fn().mockResolvedValue(false),
-		deleteByPrefix: vi.fn().mockResolvedValue(0),
+		deleteByPrefixes: vi.fn().mockResolvedValue(0),
 		clear: vi.fn().mockResolvedValue(undefined),
 		getStats: vi.fn().mockResolvedValue({
 			hits: 0,
@@ -307,21 +307,39 @@ describe('multiLayerCacheManager Unit', () => {
 
 	describe('invalidateNamespace', () => {
 		it('clears the prefix in the named layer only and returns the count', async () => {
-			mockRedisLayer.deleteByPrefix.mockResolvedValue(3)
+			mockRedisLayer.deleteByPrefixes.mockResolvedValue(3)
 
 			await expect(manager.invalidateNamespace('image:acme', 'redis')).resolves.toBe(3)
 
-			expect(mockRedisLayer.deleteByPrefix).toHaveBeenCalledWith('image:acme:')
-			expect(mockMemoryLayer.deleteByPrefix).not.toHaveBeenCalled()
+			expect(mockRedisLayer.deleteByPrefixes).toHaveBeenCalledWith(['image:acme:'])
+			expect(mockMemoryLayer.deleteByPrefixes).not.toHaveBeenCalled()
 			expect(mockMetricsService.recordCacheOperation).toHaveBeenCalledWith('clear', 'redis', 'success')
 		})
 
 		it('propagates a layer that could not be cleared, so a flush never looks complete when it is not', async () => {
-			mockRedisLayer.deleteByPrefix.mockRejectedValue(new Error('Redis not connected'))
+			mockRedisLayer.deleteByPrefixes.mockRejectedValue(new Error('Redis not connected'))
 
 			await expect(manager.invalidateNamespace('image:acme', 'redis')).rejects.toThrow('Redis not connected')
 
 			expect(mockMetricsService.recordCacheOperation).toHaveBeenCalledWith('clear', 'redis', 'error')
+		})
+	})
+
+	describe('invalidateSources', () => {
+		it('clears the files\' prefixes in the named layer only and returns the count', async () => {
+			mockRedisLayer.deleteByPrefixes.mockResolvedValue(3)
+
+			await expect(manager.invalidateSources('image:acme', ['src1', 'src2'], 'redis')).resolves.toBe(3)
+
+			expect(mockRedisLayer.deleteByPrefixes).toHaveBeenCalledExactlyOnceWith(['image:acme:src1_', 'image:acme:src2_'])
+			expect(mockMemoryLayer.deleteByPrefixes).not.toHaveBeenCalled()
+			expect(mockMetricsService.recordCacheOperation).toHaveBeenCalledWith('clear', 'redis', 'success')
+		})
+
+		it('propagates a layer that could not be cleared', async () => {
+			mockRedisLayer.deleteByPrefixes.mockRejectedValue(new Error('Redis not connected'))
+
+			await expect(manager.invalidateSources('image:acme', ['src1'], 'redis')).rejects.toThrow('Redis not connected')
 		})
 	})
 

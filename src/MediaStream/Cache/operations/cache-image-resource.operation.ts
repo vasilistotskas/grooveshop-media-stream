@@ -13,6 +13,7 @@ import UnableToFetchResourceException from '#microservice/API/exceptions/unable-
 import { PUBLIC_TENANT_SCHEMA } from '#microservice/common/constants/tenant.constant'
 import { BackgroundYieldError, isRejectedSource, MediaStreamError, ProcessingOverloadedError } from '#microservice/common/errors/media-stream.errors'
 import { errorMessage } from '#microservice/common/utils/error-message.util'
+import { sourceIdOf } from '#microservice/common/utils/source-identity.util'
 import { storageDirectory } from '#microservice/common/utils/storage-path.util'
 import { uploadedSourcePath, uploadKind } from '#microservice/common/utils/upload-source.util'
 import { ConfigService } from '#microservice/Config/config.service'
@@ -38,13 +39,15 @@ import { ResourceFetcher } from './resource-fetcher.service.js'
 export interface OperationContext {
 	request: CacheImageRequest
 	id: ResourceIdentifierKP
+	/** The file the rendition is made from; a flush can name it alone. */
+	sourceId: string
 	/** Metadata of the cached copy; set by checkResourceExists() when it finds a valid entry. */
 	metaData: ResourceMetaData | null
 	/** The full payload of the valid copy checkResourceExists() found, whichever tier held it. */
 	cached: ProcessedImage | null
 	/** Which tier checkResourceExists() found the valid copy in (`store` is the rendition store). */
 	cacheTier: CacheLayerName | 'store' | null
-	/** The tenant's flush epoch when the request started; a cache write is dropped if a flush landed since. */
+	/** The flush epoch of the tenant and the source when the request started; a cache write is dropped if a flush of either landed since. */
 	flushEpoch: number
 	/**
 	 * Names this request's temp files. Requests for one id from different flush
@@ -111,12 +114,14 @@ export default class CacheImageResourceOperation {
 		PerformanceTracker.startPhase('setup')
 		try {
 			// Before anything is read or fetched: a flush after this point makes the result stale.
-			const flushEpoch = this.tenantCacheEpochs.current(cacheImageRequest.tenantSchema)
+			const sourceId = sourceIdOf(cacheImageRequest.resourceTarget)
+			const flushEpoch = this.tenantCacheEpochs.current(cacheImageRequest.tenantSchema, sourceId)
 			const id = await this.generateResourceIdentityFromRequestJob.handle(cacheImageRequest)
 			CorrelatedLogger.debug(`Resource ID generated: ${id}`, CacheImageResourceOperation.name)
 			return {
 				request: cacheImageRequest,
 				id,
+				sourceId,
 				metaData: null,
 				cached: null,
 				cacheTier: null,
@@ -251,9 +256,9 @@ export default class CacheImageResourceOperation {
 		return this.imageFormatProcessor.optimizeAndServeDefaultImage(resizeOptions)
 	}
 
-	/** Whether a flush of this request's tenant landed after the request started. */
+	/** Whether a flush of this request's tenant or source landed after the request started. */
 	private flushedSince(ctx: OperationContext): boolean {
-		return this.tenantCacheEpochs.flushedSince(ctx.request.tenantSchema, ctx.flushEpoch)
+		return this.tenantCacheEpochs.flushedSince(ctx.request.tenantSchema, ctx.sourceId, ctx.flushEpoch)
 	}
 
 	/**
@@ -266,14 +271,14 @@ export default class CacheImageResourceOperation {
 		if (!this.flushedSince(ctx)) {
 			return
 		}
-		CorrelatedLogger.debug(`Tenant flushed while ${ctx.id} was being cached, discarding the copy`, CacheImageResourceOperation.name)
+		CorrelatedLogger.debug(`Flushed while ${ctx.id} was being cached, discarding the copy`, CacheImageResourceOperation.name)
 		const results = await Promise.allSettled([
 			this.cacheManager.delete(imageNamespace(ctx.request.tenantSchema), ctx.id),
 			this.renditionStore.delete(ctx.request.tenantSchema, ctx.id),
 		])
 		for (const result of results) {
 			if (result.status === 'rejected') {
-				CorrelatedLogger.warn(`Could not remove a copy cached across a tenant flush for ${ctx.id}: ${errorMessage(result.reason)}`, CacheImageResourceOperation.name)
+				CorrelatedLogger.warn(`Could not remove a copy cached across a flush for ${ctx.id}: ${errorMessage(result.reason)}`, CacheImageResourceOperation.name)
 			}
 		}
 	}
@@ -308,15 +313,16 @@ export default class CacheImageResourceOperation {
 
 	/**
 	 * Cache a processed result in the layered cache and the rendition store.
-	 * Skipped when a flush of the tenant landed since the request started (the
-	 * result was built from data the flush meant to drop; this request still
-	 * serves it), and undone when one lands during the write. The layered write is
-	 * awaited and skipped for a store-only result (`OperationContext.storeOnly`);
-	 * the store write is not awaited (see `OperationContext.stored`).
+	 * Skipped when a flush of the tenant or the source landed since the request
+	 * started (the result was built from data the flush meant to drop; this
+	 * request still serves it), and undone when one lands during the write. The
+	 * layered write is awaited and skipped for a store-only result
+	 * (`OperationContext.storeOnly`); the store write is not awaited (see
+	 * `OperationContext.stored`).
 	 */
 	private async persist(ctx: OperationContext, processed: ProcessedImage): Promise<void> {
 		if (this.flushedSince(ctx)) {
-			CorrelatedLogger.debug(`Tenant flushed while ${ctx.id} was processing, not caching the result`, CacheImageResourceOperation.name)
+			CorrelatedLogger.debug(`Flushed while ${ctx.id} was processing, not caching the result`, CacheImageResourceOperation.name)
 			return
 		}
 

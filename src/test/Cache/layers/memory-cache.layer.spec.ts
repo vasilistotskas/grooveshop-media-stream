@@ -14,11 +14,30 @@ describe('memoryCacheLayer', () => {
 			delete: vi.fn(),
 			has: vi.fn(),
 			exists: vi.fn(),
+			keys: vi.fn(),
 			clear: vi.fn(),
 			getStats: vi.fn(),
 		} as any
 
 		layer = new MemoryCacheLayer(mockMemoryCacheService)
+	})
+
+	describe('deleteByPrefixes', () => {
+		it('deletes the keys that start with any of the prefixes, and no other', async () => {
+			mockMemoryCacheService.keys.mockResolvedValue([
+				'image:acme:ab_1',
+				'image:acme:ac_1',
+				'image:acme:ab2_1',
+				'image:other:ab_1',
+			])
+
+			await expect(layer.deleteByPrefixes(['image:acme:ab_', 'image:acme:ac_'])).resolves.toBe(2)
+
+			expect(mockMemoryCacheService.delete.mock.calls).toEqual([
+				['image:acme:ab_1'],
+				['image:acme:ac_1'],
+			])
+		})
 	})
 
 	describe('basic Operations', () => {

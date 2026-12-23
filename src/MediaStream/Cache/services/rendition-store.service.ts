@@ -7,6 +7,7 @@ import { DeleteObjectCommand, DeleteObjectsCommand, GetObjectCommand, HeadObject
 import { Injectable } from '@nestjs/common'
 import { RenditionStoreUnavailableError } from '#microservice/common/errors/media-stream.errors'
 import { errorMessage } from '#microservice/common/utils/error-message.util'
+import { sourceIdPrefix } from '#microservice/common/utils/source-identity.util'
 import { ConfigService } from '#microservice/Config/config.service'
 import { CorrelatedLogger } from '#microservice/Correlation/utils/logger.util'
 import { MetricsService } from '#microservice/Metrics/services/metrics.service'
@@ -22,9 +23,16 @@ export const BREAKER_OPEN_MS = 30_000
 /** The S3 API deletes at most this many keys per request. */
 const DELETE_BATCH_SIZE = 1000
 
-export interface TenantSweep {
+/**
+ * Source files swept at once. Each takes a LIST and a DELETE; more in flight
+ * only adds TLS handshakes a pod with a CPU limit pays for together
+ * (`CHECK_CONCURRENCY` in the rendition generator has the measurements).
+ */
+export const SOURCE_SWEEP_CONCURRENCY = 8
+
+export interface StoreSweep {
 	removed: number
-	/** False when an object of the tenant may still be stored: the listing or a delete failed. */
+	/** False when an object that was to go may still be stored: the listing or a delete failed. */
 	complete: boolean
 	errors: string[]
 }
@@ -43,7 +51,8 @@ function isNotFound(error: unknown): boolean {
 /**
  * The renditions every replica shares: one object per rendition in an
  * S3-compatible bucket (Cloudflare R2), `{tenant}/{id}`, holding the image
- * envelope (metadata JSON + bytes). It sits behind the memory and Redis tiers.
+ * envelope (metadata JSON + bytes). The id starts with the source file's
+ * (`sourceIdPrefix`), so one file's renditions are one short listing. It sits behind the memory and Redis tiers.
  *
  * It never holds up a request. Every call has a deadline (an abort signal, and
  * a race against it, so a stalled socket cannot outlive it), the SDK does not
@@ -169,48 +178,76 @@ export class RenditionStoreService implements OnModuleDestroy {
 	 * it is attempted even while the breaker is open; what it could not remove is
 	 * reported, never hidden.
 	 */
-	async deleteTenant(tenantSchema: string): Promise<TenantSweep> {
-		const sweep: TenantSweep = { removed: 0, complete: true, errors: [] }
-		if (!this.client) {
-			return sweep
-		}
-		const prefix = `${tenantSchema}/`
-		let continuationToken: string | undefined
+	async deleteTenant(tenantSchema: string): Promise<StoreSweep> {
+		const sweep: StoreSweep = { removed: 0, complete: true, errors: [] }
 		try {
-			do {
-				const page = await this.call('list', this.config.writeTimeoutMs, (client, abortSignal) => client.send(new ListObjectsV2Command({
-					Bucket: this.config.bucket,
-					Prefix: prefix,
-					MaxKeys: DELETE_BATCH_SIZE,
-					ContinuationToken: continuationToken,
-				}), { abortSignal }), true)
-				const keys = (page.Contents ?? []).flatMap(object => object.Key
-					? [
-							{ Key: object.Key },
-						]
-					: [])
-				if (keys.length > 0) {
-					const result = await this.call('delete', this.config.writeTimeoutMs, (client, abortSignal) => client.send(new DeleteObjectsCommand({
-						Bucket: this.config.bucket,
-						Delete: { Objects: keys, Quiet: true },
-					}), { abortSignal }), true)
-					const failed = result.Errors ?? []
-					sweep.removed += keys.length - failed.length
-					for (const failure of failed) {
-						sweep.complete = false
-						sweep.errors.push(`${failure.Key}: ${failure.Message ?? failure.Code}`)
-					}
-				}
-				continuationToken = page.IsTruncated
-					? page.NextContinuationToken
-					: undefined
-			} while (continuationToken)
+			await this.deletePrefix(this.keyOf(tenantSchema, ''), sweep)
 		}
 		catch (error: unknown) {
 			sweep.complete = false
 			sweep.errors.push(errorMessage(error))
 		}
 		return sweep
+	}
+
+	/**
+	 * Remove every rendition made from these source files, listing nothing but
+	 * them; as insistent and as honest as `deleteTenant`. A store that does not
+	 * answer is not asked about the remaining files: the caller has to come back
+	 * for all of them either way, and each unanswered call costs its deadline.
+	 */
+	async deleteSources(tenantSchema: string, sourceIds: readonly string[]): Promise<StoreSweep> {
+		const sweep: StoreSweep = { removed: 0, complete: true, errors: [] }
+		for (let index = 0; index < sourceIds.length; index += SOURCE_SWEEP_CONCURRENCY) {
+			const batch = sourceIds.slice(index, index + SOURCE_SWEEP_CONCURRENCY)
+			const results = await Promise.allSettled(batch.map(sourceId => this.deletePrefix(this.keyOf(tenantSchema, sourceIdPrefix(sourceId)), sweep)))
+			const failures = results.filter(result => result.status === 'rejected')
+			if (failures.length > 0) {
+				sweep.complete = false
+				sweep.errors.push(...failures.map(failure => errorMessage(failure.reason)))
+				break
+			}
+		}
+		return sweep
+	}
+
+	/**
+	 * List a prefix page by page and delete each page, adding to `sweep`.
+	 * @throws RenditionStoreUnavailableError when a call fails; an object the store would not delete is recorded instead
+	 */
+	private async deletePrefix(prefix: string, sweep: StoreSweep): Promise<void> {
+		if (!this.client) {
+			return
+		}
+		let continuationToken: string | undefined
+		do {
+			const page = await this.call('list', this.config.writeTimeoutMs, (client, abortSignal) => client.send(new ListObjectsV2Command({
+				Bucket: this.config.bucket,
+				Prefix: prefix,
+				MaxKeys: DELETE_BATCH_SIZE,
+				ContinuationToken: continuationToken,
+			}), { abortSignal }), true)
+			const keys = (page.Contents ?? []).flatMap(object => object.Key
+				? [
+						{ Key: object.Key },
+					]
+				: [])
+			if (keys.length > 0) {
+				const result = await this.call('delete', this.config.writeTimeoutMs, (client, abortSignal) => client.send(new DeleteObjectsCommand({
+					Bucket: this.config.bucket,
+					Delete: { Objects: keys, Quiet: true },
+				}), { abortSignal }), true)
+				const failed = result.Errors ?? []
+				sweep.removed += keys.length - failed.length
+				for (const failure of failed) {
+					sweep.complete = false
+					sweep.errors.push(`${failure.Key}: ${failure.Message ?? failure.Code}`)
+				}
+			}
+			continuationToken = page.IsTruncated
+				? page.NextContinuationToken
+				: undefined
+		} while (continuationToken)
 	}
 
 	private keyOf(tenantSchema: string, id: string): string {

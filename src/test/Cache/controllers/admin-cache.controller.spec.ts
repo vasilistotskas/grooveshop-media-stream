@@ -2,7 +2,7 @@ import type { MockedObject } from 'vitest'
 import { BadRequestException } from '@nestjs/common'
 import { Test, TestingModule } from '@nestjs/testing'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { AdminCacheController } from '#microservice/Cache/controllers/admin-cache.controller'
+import { AdminCacheController, MAX_FLUSH_FILES } from '#microservice/Cache/controllers/admin-cache.controller'
 import { TenantFlushService } from '#microservice/Cache/services/tenant-flush.service'
 import { InternalSecretGuard } from '#microservice/common/guards/internal-secret.guard'
 import 'reflect-metadata'
@@ -17,6 +17,10 @@ describe('adminCacheController', () => {
 				namespace: `image:${tenantSchema}`,
 				objectsRemoved: 0,
 				storeErrors: [],
+				broadcastReceivers: 2,
+			})),
+			flushFiles: vi.fn().mockImplementation(async (_tenantSchema: string, uploadPaths: string[]) => ({
+				files: uploadPaths.length,
 				broadcastReceivers: 2,
 			})),
 		}
@@ -86,6 +90,70 @@ describe('adminCacheController', () => {
 
 			expect(result.flushed).toBe(true)
 			expect(result.broadcastReceivers).toBe(0)
+		})
+	})
+
+	describe('flushFiles', () => {
+		it('flushes the named uploads and reports the documented response shape', async () => {
+			const result = await controller.flushFiles({
+				tenantSchema: 'acme',
+				files: ['uploads/users/a.png', 'uploads/users/φωτό (1).png'],
+			})
+
+			expect(result).toEqual({
+				flushed: true,
+				tenantSchema: 'acme',
+				files: 2,
+				broadcastReceivers: 2,
+				timestamp: expect.any(Number),
+			})
+			expect(tenantFlushService.flushFiles).toHaveBeenCalledExactlyOnceWith('acme', ['users/a.png', 'users/φωτό (1).png'])
+			expect(tenantFlushService.flushTenant).not.toHaveBeenCalled()
+		})
+
+		it('accepts as many files as one request may name', async () => {
+			const files = Array.from({ length: MAX_FLUSH_FILES }, (_, index) => `uploads/users/${index}.png`)
+
+			await expect(controller.flushFiles({ tenantSchema: 'acme', files })).resolves.toMatchObject({ files: MAX_FLUSH_FILES })
+		})
+
+		it.each([
+			['no files', undefined],
+			['one name instead of a list', 'uploads/users/a.png'],
+			['an empty list', []],
+			[
+				'more files than one request may name',
+				Array.from({ length: MAX_FLUSH_FILES + 1 }).fill('uploads/users/a.png'),
+			],
+		])('rejects %s', async (_name, files) => {
+			await expect(controller.flushFiles({ tenantSchema: 'acme', files } as never)).rejects.toThrow(`files is required and must be an array of 1 to ${MAX_FLUSH_FILES} names`)
+			expect(tenantFlushService.flushFiles).not.toHaveBeenCalled()
+		})
+
+		it.each([
+			'users/maria.png',
+			'uploads/',
+			'uploads/../maria.png',
+			'',
+			7,
+			null,
+		])('rejects the file %j by its position, without repeating it', async (name) => {
+			const error = await controller.flushFiles({
+				tenantSchema: 'acme',
+				files: ['uploads/users/a.png', name],
+			} as never).catch((caught: unknown) => caught)
+
+			expect(error).toBeInstanceOf(BadRequestException)
+			expect((error as BadRequestException).message).toBe('files[1] is invalid. Must name a file under uploads/')
+			expect(tenantFlushService.flushFiles).not.toHaveBeenCalled()
+		})
+
+		it.each(['bad-schema', '', undefined])('rejects the schema %j', async (tenantSchema) => {
+			await expect(controller.flushFiles({
+				tenantSchema,
+				files: ['uploads/users/a.png'],
+			} as never)).rejects.toThrow(BadRequestException)
+			expect(tenantFlushService.flushFiles).not.toHaveBeenCalled()
 		})
 	})
 })

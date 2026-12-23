@@ -1,7 +1,7 @@
 import type { MetricsService } from '#microservice/Metrics/services/metrics.service'
 import { Buffer } from 'node:buffer'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BREAKER_FAILURE_THRESHOLD, BREAKER_OPEN_MS, RenditionStoreService } from '#microservice/Cache/services/rendition-store.service'
+import { BREAKER_FAILURE_THRESHOLD, BREAKER_OPEN_MS, RenditionStoreService, SOURCE_SWEEP_CONCURRENCY } from '#microservice/Cache/services/rendition-store.service'
 import { encodeImageEnvelope } from '#microservice/Cache/utils/image-envelope.util'
 import { RenditionStoreUnavailableError } from '#microservice/common/errors/media-stream.errors'
 import ResourceMetaData from '#microservice/HTTP/dto/resource-meta-data.dto'
@@ -130,6 +130,7 @@ describe('renditionStoreService', () => {
 			await expect(store.has('acme', 'id')).rejects.toBeInstanceOf(RenditionStoreUnavailableError)
 			await expect(store.delete('acme', 'id')).rejects.toBeInstanceOf(RenditionStoreUnavailableError)
 			await expect(store.deleteTenant('acme')).resolves.toEqual({ removed: 0, complete: true, errors: [] })
+			await expect(store.deleteSources('acme', ['src'])).resolves.toEqual({ removed: 0, complete: true, errors: [] })
 		})
 	})
 
@@ -414,6 +415,99 @@ describe('renditionStoreService', () => {
 
 			expect(sent.send).toHaveBeenCalledTimes(1)
 			expect(sweep.complete).toBe(true)
+		})
+	})
+
+	describe('deleteSources', () => {
+		/** A store that holds `stored` and answers LIST and DELETE from it. */
+		function holding(stored: Set<string>): void {
+			sent.send.mockImplementation(async (command: { input: { Prefix?: string, Delete?: { Objects: Array<{ Key: string }> } } }) => {
+				const { Prefix, Delete } = command.input
+				if (Delete) {
+					Delete.Objects.forEach(({ Key }) => stored.delete(Key))
+					return {}
+				}
+				return {
+					Contents: [...stored].filter(key => key.startsWith(Prefix!)).map(Key => ({ Key })),
+				}
+			})
+		}
+
+		it('removes every rendition of the named files, listing nothing but them', async () => {
+			const stored = new Set([
+				'acme/src1_a',
+				'acme/src1_b',
+				'acme/src2_a',
+				'acme/src3_a',
+				'acme/src11_a',
+				'other/src1_a',
+			])
+			holding(stored)
+
+			const sweep = await build().deleteSources('acme', ['src1', 'src2'])
+
+			expect(sweep).toEqual({ removed: 3, complete: true, errors: [] })
+			expect([...stored]).toEqual(['acme/src3_a', 'acme/src11_a', 'other/src1_a'])
+			const listed = sent.send.mock.calls.map(([command]) => command.input.Prefix).filter(Boolean)
+			expect(listed).toEqual(['acme/src1_', 'acme/src2_'])
+		})
+
+		it('deletes nothing for a file that has no renditions', async () => {
+			holding(new Set())
+
+			await expect(build().deleteSources('acme', ['src1'])).resolves.toEqual({ removed: 0, complete: true, errors: [] })
+
+			expect(sent.send).toHaveBeenCalledTimes(1)
+		})
+
+		it('reports an object the store would not delete, and still sweeps the other files', async () => {
+			const files = Array.from({ length: SOURCE_SWEEP_CONCURRENCY + 1 }, (_, index) => `src${index}`)
+			sent.send.mockImplementation(async (command: { input: { Prefix?: string, Delete?: { Objects: Array<{ Key: string }> } } }) => {
+				const { Prefix, Delete } = command.input
+				if (!Delete) {
+					return {
+						Contents: [
+							{ Key: `${Prefix}a` },
+						],
+					}
+				}
+				return Delete.Objects[0].Key === 'acme/src0_a'
+					? {
+							Errors: [
+								{ Key: 'acme/src0_a', Code: 'AccessDenied', Message: 'denied' },
+							],
+						}
+					: {}
+			})
+
+			await expect(build().deleteSources('acme', files)).resolves.toEqual({
+				removed: files.length - 1,
+				complete: false,
+				errors: ['acme/src0_a: denied'],
+			})
+		})
+
+		it('sweeps a bounded number of files at once, and none after a store that did not answer', async () => {
+			sent.send.mockRejectedValue(new Error('socket hang up'))
+			const files = Array.from({ length: SOURCE_SWEEP_CONCURRENCY + 1 }, (_, index) => `src${index}`)
+
+			const sweep = await build().deleteSources('acme', files)
+
+			expect(sweep.complete).toBe(false)
+			expect(sweep.errors).toHaveLength(SOURCE_SWEEP_CONCURRENCY)
+			expect(sweep.errors[0]).toContain('socket hang up')
+			expect(sent.send).toHaveBeenCalledTimes(SOURCE_SWEEP_CONCURRENCY)
+		})
+
+		it('is attempted even while the breaker is open', async () => {
+			sent.send.mockRejectedValue(new Error('boom'))
+			const store = build()
+			for (let call = 0; call < BREAKER_FAILURE_THRESHOLD; call++) {
+				await store.get('acme', 'abc')
+			}
+			holding(new Set(['acme/src1_a']))
+
+			await expect(store.deleteSources('acme', ['src1'])).resolves.toEqual({ removed: 1, complete: true, errors: [] })
 		})
 	})
 

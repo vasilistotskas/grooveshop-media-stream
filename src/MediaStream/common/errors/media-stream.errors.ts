@@ -83,6 +83,17 @@ export class TenantFlushIncompleteError extends MediaStreamError {
 }
 
 /**
+ * A flush of single files could not clear every tier, or could not tell the
+ * other replicas. Answered 503 so the caller retries: until it answers, a copy
+ * of a file that is gone may still be served.
+ */
+export class FileFlushIncompleteError extends MediaStreamError {
+	constructor(context: Metadata = {}) {
+		super('File cache flush did not complete', HttpStatus.SERVICE_UNAVAILABLE, 'FILE_FLUSH_INCOMPLETE', context)
+	}
+}
+
+/**
  * The store is suspended (Django's tenant feed lists it), so its images are
  * refused before any cache tier is read. 503, like Django's answer to the
  * store's own requests: the store exists and the condition is temporary, so

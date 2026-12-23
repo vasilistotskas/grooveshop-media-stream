@@ -3,6 +3,7 @@ import type { LayerDistribution } from '#microservice/common/types/common.types'
 import type { CacheLayer, CacheLayerName, CacheLayerStats } from '../interfaces/cache-layer.interface.js'
 import { Injectable } from '@nestjs/common'
 import { errorMessage } from '#microservice/common/utils/error-message.util'
+import { sourceIdPrefix } from '#microservice/common/utils/source-identity.util'
 import { CorrelatedLogger } from '#microservice/Correlation/utils/logger.util'
 import { MetricsService } from '#microservice/Metrics/services/metrics.service'
 import { MemoryCacheLayer } from '../layers/memory-cache.layer.js'
@@ -160,14 +161,24 @@ export class MultiLayerCacheManager implements OnModuleInit {
 	 * cleared, so a flush never reports a namespace as gone when it is not.
 	 */
 	async invalidateNamespace(namespace: string, layerName: CacheLayerName): Promise<number> {
+		return this.invalidatePrefixes([
+			cacheKey(namespace, ''),
+		], layerName)
+	}
+
+	/** Like `invalidateNamespace`, for the renditions of these source files only. */
+	async invalidateSources(namespace: string, sourceIds: readonly string[], layerName: CacheLayerName): Promise<number> {
+		return this.invalidatePrefixes(sourceIds.map(sourceId => cacheKey(namespace, sourceIdPrefix(sourceId))), layerName)
+	}
+
+	private async invalidatePrefixes(prefixes: readonly string[], layerName: CacheLayerName): Promise<number> {
 		const layer = this.layers.find(candidate => candidate.getLayerName() === layerName)
 		if (!layer) {
 			throw new Error(`Unknown cache layer: ${layerName}`)
 		}
-		const prefix = cacheKey(namespace, '')
 		try {
-			const deleted = await layer.deleteByPrefix(prefix)
-			CorrelatedLogger.debug(`Namespace ${namespace} invalidated in ${layerName}: ${deleted} keys deleted`, MultiLayerCacheManager.name)
+			const deleted = await layer.deleteByPrefixes(prefixes)
+			CorrelatedLogger.debug(`${prefixes.length} prefix(es) invalidated in ${layerName}: ${deleted} keys deleted`, MultiLayerCacheManager.name)
 			this.metricsService.recordCacheOperation('clear', layerName, 'success')
 			return deleted
 		}

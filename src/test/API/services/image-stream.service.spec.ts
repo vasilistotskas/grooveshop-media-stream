@@ -131,6 +131,7 @@ describe('imageStreamService', () => {
 			metaData: null,
 			cached: null,
 			cacheTier: null,
+			sourceId: 'source-id',
 			flushEpoch: 3,
 			tempToken: 'token',
 			storeOnly: false,

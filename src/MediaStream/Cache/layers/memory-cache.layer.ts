@@ -21,9 +21,9 @@ export class MemoryCacheLayer implements CacheLayer {
 		await this.memoryCacheService.delete(key)
 	}
 
-	async deleteByPrefix(prefix: string): Promise<number> {
+	async deleteByPrefixes(prefixes: readonly string[]): Promise<number> {
 		const allKeys = await this.memoryCacheService.keys()
-		const matchingKeys = allKeys.filter(k => k.startsWith(prefix))
+		const matchingKeys = allKeys.filter(key => prefixes.some(prefix => key.startsWith(prefix)))
 		await Promise.all(matchingKeys.map(key => this.memoryCacheService.delete(key)))
 		return matchingKeys.length
 	}

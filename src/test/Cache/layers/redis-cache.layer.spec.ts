@@ -88,11 +88,11 @@ describe('redisCacheLayer', () => {
 		})
 	})
 
-	describe('deleteByPrefix', () => {
+	describe('deleteByPrefixes', () => {
 		it('throws without a client: a namespace that could not be cleared must not look cleared', async () => {
 			redisCacheService.getClient.mockReturnValue(null)
 
-			await expect(layer.deleteByPrefix('image:acme:')).rejects.toThrow('Redis not connected')
+			await expect(layer.deleteByPrefixes(['image:acme:'])).rejects.toThrow('Redis not connected')
 		})
 
 		it('should SCAN the prefix and DEL every batch', async () => {
@@ -110,12 +110,37 @@ describe('redisCacheLayer', () => {
 			}
 			redisCacheService.getClient.mockReturnValue(client as unknown as Redis)
 
-			await expect(layer.deleteByPrefix('image:acme:')).resolves.toBe(3)
+			await expect(layer.deleteByPrefixes(['image:acme:'])).resolves.toBe(3)
 
-			expect(client.scan).toHaveBeenCalledWith('0', 'MATCH', 'image:acme:*', 'COUNT', 100)
-			expect(client.scan).toHaveBeenCalledWith('7', 'MATCH', 'image:acme:*', 'COUNT', 100)
+			expect(client.scan).toHaveBeenCalledWith('0', 'MATCH', 'image:acme:*', 'COUNT', 1000)
+			expect(client.scan).toHaveBeenCalledWith('7', 'MATCH', 'image:acme:*', 'COUNT', 1000)
 			expect(client.del).toHaveBeenCalledWith('image:acme:a', 'image:acme:b')
 			expect(client.del).toHaveBeenCalledWith('image:acme:c')
+		})
+
+		it('finds the keys of several prefixes in one pass, and deletes no other key it meets', async () => {
+			const client = {
+				scan: vi.fn()
+					.mockResolvedValueOnce([
+						'7',
+						['image:acme:ab_1', 'image:acme:zz_1'],
+					])
+					.mockResolvedValueOnce([
+						'0',
+						['image:acme:ac_1', 'image:acme:ab2_1'],
+					]),
+				del: vi.fn().mockResolvedValue(1),
+			}
+			redisCacheService.getClient.mockReturnValue(client as unknown as Redis)
+
+			await expect(layer.deleteByPrefixes(['image:acme:ab_', 'image:acme:ac_'])).resolves.toBe(2)
+
+			expect(client.scan).toHaveBeenCalledTimes(2)
+			expect(client.scan).toHaveBeenCalledWith('0', 'MATCH', 'image:acme:a*', 'COUNT', 1000)
+			expect(client.del.mock.calls).toEqual([
+				['image:acme:ab_1'],
+				['image:acme:ac_1'],
+			])
 		})
 	})
 

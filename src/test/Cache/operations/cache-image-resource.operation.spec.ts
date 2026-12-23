@@ -21,6 +21,7 @@ import { RenditionSizeService } from '#microservice/Cache/services/rendition-siz
 import { RenditionStoreService } from '#microservice/Cache/services/rendition-store.service'
 import { TenantCacheEpochs } from '#microservice/Cache/services/tenant-cache-epochs.service'
 import { ProcessingOverloadedError, UpstreamResourceTooLargeError } from '#microservice/common/errors/media-stream.errors'
+import { sourceIdOf } from '#microservice/common/utils/source-identity.util'
 import { storageDirectory } from '#microservice/common/utils/storage-path.util'
 import { ConfigService } from '#microservice/Config/config.service'
 import { CorrelatedLogger } from '#microservice/Correlation/utils/logger.util'
@@ -208,6 +209,7 @@ describe('cacheImageResourceOperation', () => {
 			expect(ctx).toEqual({
 				request,
 				id: RESOURCE_ID,
+				sourceId: sourceIdOf(request.resourceTarget),
 				metaData: null,
 				cached: null,
 				cacheTier: null,
@@ -545,8 +547,8 @@ describe('cacheImageResourceOperation', () => {
 
 	describe('flush fencing', () => {
 		it('records the tenant\'s flush epoch when the request starts', async () => {
-			epochs.advance('public')
-			epochs.advance('public')
+			epochs.advanceTenant('public')
+			epochs.advanceTenant('public')
 
 			const started = await operation.setup(request)
 
@@ -554,15 +556,53 @@ describe('cacheImageResourceOperation', () => {
 		})
 
 		it('reads the epoch of the request\'s own tenant', async () => {
-			epochs.advance('acme')
+			epochs.advanceTenant('acme')
 			const acme = new CacheImageRequest({ resourceTarget: 'https://example.com/image.jpg', resizeOptions: request.resizeOptions, tenantSchema: 'acme' })
 
 			expect((await operation.setup(acme)).flushEpoch).toBe(1)
 			expect((await operation.setup(request)).flushEpoch).toBe(0)
 		})
 
+		it('counts a flush of the request\'s own file, and of no other', async () => {
+			epochs.advanceSource('public', sourceIdOf('https://example.com/other.jpg'))
+			expect((await operation.setup(request)).flushEpoch).toBe(0)
+
+			epochs.advanceSource('public', sourceIdOf(request.resourceTarget))
+			expect((await operation.setup(request)).flushEpoch).toBe(1)
+		})
+
+		it('does not cache a result of a file that was flushed while it was made', async () => {
+			epochs.advanceSource('public', sourceIdOf(request.resourceTarget))
+
+			await expect(operation.execute(ctx)).resolves.toMatchObject({ data: processedBuffer })
+
+			expect(cacheManager.set).not.toHaveBeenCalled()
+			expect(store.put).not.toHaveBeenCalled()
+		})
+
+		it('caches a result as usual when another file of the tenant was flushed while it was made', async () => {
+			epochs.advanceSource('public', sourceIdOf('https://example.com/other.jpg'))
+
+			await operation.execute(ctx)
+
+			expect(cacheManager.set).toHaveBeenCalledTimes(1)
+			expect(store.put).toHaveBeenCalledTimes(1)
+		})
+
+		it('removes what it stored when its file is flushed during the store write', async () => {
+			store.put.mockImplementation(async () => {
+				epochs.advanceSource('public', sourceIdOf(request.resourceTarget))
+			})
+
+			await operation.execute(ctx)
+
+			await expect(ctx.stored).resolves.toBe(false)
+			expect(cacheManager.delete).toHaveBeenCalledWith('image:public', RESOURCE_ID)
+			expect(store.delete).toHaveBeenCalledWith('public', RESOURCE_ID)
+		})
+
 		it('still serves a result built across a flush, but does not cache it', async () => {
-			epochs.advance('public')
+			epochs.advanceTenant('public')
 
 			const result = await operation.execute(ctx)
 
@@ -584,7 +624,7 @@ describe('cacheImageResourceOperation', () => {
 		it('logs a copy it could not remove', async () => {
 			const warn = vi.spyOn(CorrelatedLogger, 'warn').mockImplementation(() => {})
 			cacheManager.set.mockImplementation(async () => {
-				epochs.advance('public')
+				epochs.advanceTenant('public')
 			})
 			store.delete.mockRejectedValue(new Error('the store did not answer'))
 
@@ -600,7 +640,7 @@ describe('cacheImageResourceOperation', () => {
 			const fence = cacheManager.lookup.mock.calls[0][2] as () => boolean
 
 			expect(fence()).toBe(false)
-			epochs.advance('public')
+			epochs.advanceTenant('public')
 			expect(fence()).toBe(true)
 		})
 
@@ -615,7 +655,7 @@ describe('cacheImageResourceOperation', () => {
 
 		it('removes what it cached when a flush lands during the write', async () => {
 			cacheManager.set.mockImplementation(async () => {
-				epochs.advance('public')
+				epochs.advanceTenant('public')
 			})
 
 			const result = await operation.execute(ctx)
@@ -629,7 +669,7 @@ describe('cacheImageResourceOperation', () => {
 
 		it('does not fail the request when the copies it removes are already gone', async () => {
 			cacheManager.set.mockImplementation(async () => {
-				epochs.advance('public')
+				epochs.advanceTenant('public')
 			})
 			store.delete.mockRejectedValue(new Error('gone'))
 
@@ -638,7 +678,7 @@ describe('cacheImageResourceOperation', () => {
 
 		it('does not backfill the layered cache from a store read that a flush overtook', async () => {
 			store.get.mockImplementation(async () => {
-				epochs.advance('public')
+				epochs.advanceTenant('public')
 				return {
 					data: Buffer.from('stored-data'),
 					metadata: metadata(),
@@ -656,7 +696,7 @@ describe('cacheImageResourceOperation', () => {
 				metadata: metadata(),
 			})
 			cacheManager.set.mockImplementation(async () => {
-				epochs.advance('public')
+				epochs.advanceTenant('public')
 			})
 
 			await operation.checkResourceExists(ctx)

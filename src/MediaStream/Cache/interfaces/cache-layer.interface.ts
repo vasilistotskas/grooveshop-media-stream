@@ -6,8 +6,8 @@ export interface CacheLayer {
 	set: <T>(key: string, value: T, ttl?: number) => Promise<void>
 	delete: (key: string) => Promise<void>
 	exists: (key: string) => Promise<boolean>
-	/** Delete all keys matching a prefix; returns the count removed. */
-	deleteByPrefix: (prefix: string) => Promise<number>
+	/** Delete every key that starts with one of the prefixes, in one pass; returns the count removed. */
+	deleteByPrefixes: (prefixes: readonly string[]) => Promise<number>
 	clear: () => Promise<void>
 	getStats: () => Promise<CacheLayerStats>
 	getLayerName: () => CacheLayerName
