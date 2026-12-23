@@ -12,14 +12,15 @@ export function isProfilePhotoPath(path: string): boolean {
 }
 
 /**
- * The start of the one URL path a profile photo is answered at, up to its
- * rendition: each segment percent-encoded once, none empty or `.`. It is the
- * path the storefront writes and the one Django purges from the edge
+ * Whether `requestPath`, a URL path as it was sent, is the address of the
+ * profile photo `path`: each segment percent-encoded once, none empty or `.`.
+ * It is the path the storefront writes and the one Django purges from the edge
  * (`file_media_purges` in `grooveshop-django-api`'s `src/core/cache/edge.py`).
  */
-export function profilePhotoAddress(tenantSchema: string, path: string): string {
-	const segments = path.split('/').filter(segment => segment !== '' && segment !== '.')
-	return `/${IMAGE}/media/${tenantSchema}/uploads/${segments.map(encodeURIComponent).join('/')}/`
+export function isProfilePhotoAddress(requestPath: string, tenantSchema: string, path: string): boolean {
+	const segments = path.split('/')
+	return segments.every(segment => segment !== '' && segment !== '.')
+		&& requestPath.startsWith(`/${IMAGE}/media/${tenantSchema}/uploads/${segments.map(encodeURIComponent).join('/')}/`)
 }
 
 /** Whether an upstream URL is a profile photo's. */

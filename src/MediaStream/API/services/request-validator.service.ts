@@ -12,7 +12,7 @@ import {
 } from '#microservice/common/constants/image-limits.constant'
 import { TENANT_SCHEMA_PATTERN } from '#microservice/common/constants/tenant.constant'
 import { InvalidRequestError } from '#microservice/common/errors/media-stream.errors'
-import { isProfilePhotoPath, profilePhotoAddress } from '#microservice/common/utils/profile-photo.util'
+import { isProfilePhotoAddress, isProfilePhotoPath } from '#microservice/common/utils/profile-photo.util'
 import { CorrelatedLogger } from '#microservice/Correlation/utils/logger.util'
 import { ResourceValidationService } from '#microservice/Validation/services/resource-validation.service'
 import { SecurityCheckerService } from '#microservice/Validation/services/security-checker.service'
@@ -81,7 +81,7 @@ export class RequestValidatorService {
 	 */
 	validateProfilePhotoAddress(requestPath: string, { params, correlationId }: ImageProcessingContext): void {
 		const { tenantSchema, imagePath } = params
-		if (tenantSchema !== undefined && imagePath !== undefined && isProfilePhotoPath(imagePath) && !requestPath.startsWith(profilePhotoAddress(tenantSchema, imagePath))) {
+		if (tenantSchema !== undefined && imagePath !== undefined && isProfilePhotoPath(imagePath) && !isProfilePhotoAddress(requestPath, tenantSchema, imagePath)) {
 			throw new InvalidRequestError('Invalid imagePath parameter: not the address of a profile photo', { correlationId, imagePath })
 		}
 	}

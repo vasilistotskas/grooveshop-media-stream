@@ -192,6 +192,8 @@ describe('requestValidatorService', () => {
 			['users//a.png', 'users//a.png'],
 			['./users/a.png', './users/a.png'],
 			['users/./a.png', 'users/./a.png'],
+			['users/a.png/', 'users/a.png/'],
+			['users/a.png/.', 'users/a.png/.'],
 			['users%2Fa.png', 'users/a.png'],
 			['users%252Fa.png', 'users/a.png'],
 			['%75sers/a.png', 'users/a.png'],

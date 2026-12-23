@@ -50,8 +50,8 @@ const ENTROPY_THRESHOLD_BITS = 4.5
  * string check only.
  *
  * A value is read whole, and one longer than `validation.maxStringLength` is
- * refused. Every pattern bounds its repetitions, so the longest value costs
- * time in proportion to its length.
+ * refused. No pattern puts one open repetition inside or beside another, so the
+ * longest value costs time in proportion to its length.
  */
 @Injectable()
 export class SecurityCheckerService {
