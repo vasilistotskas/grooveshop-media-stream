@@ -177,6 +177,10 @@ which do not use that pool, and every call is bounded:
   read is a miss at once and a write is skipped. The first call after the pause
   decides: a success closes it, a failure opens it again. A 404 is an answer,
   not a failure.
+- **Profile photos are not kept here** (`uploads/users/`), and pre-generation
+  skips them: their copies live five minutes, in memory and Redis
+  ([Profile photos](caching.md#profile-photos)). A size only they are asked for
+  is not learned either, so a new one is answered from its preset.
 - **The response does not wait for the store write.** The image is made; a
   slow store would only slow the request. `OperationContext.stored` is the
   write's promise, which pre-generation awaits and the response ignores.

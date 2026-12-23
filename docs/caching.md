@@ -13,6 +13,18 @@ Two registered layers, checked in priority order: Memory (node-cache, priority 1
 
 There is no access counting and no cache warming. The memory and Redis tiers fill on demand (a store hit is one GET), and the bucket's lifecycle rule, not the service, expires objects. Pre-generation writes the store only (`OperationContext.storeOnly`): a rendition made before anyone asked would push visitors' entries out of both tiers.
 
+## Profile Photos
+
+A profile photo its owner removes has to disappear, copies included. Files under a tenant's `uploads/users/`, however the path is spelled, are therefore kept differently from every other image (`common/utils/profile-photo.util.ts`):
+
+- **A copy may be handed out for five minutes** (`PROFILE_PHOTO_LIFETIME_MS`) from when its original was asked for. The time is stamped before the request to the upstream goes out (`originalRequestedAt` in the metadata) and travels with the copy, so moving it from Redis to memory starts nothing anew. It is checked whenever a copy is handed out, on every tier's hit and on an image just made, so neither a tier's own TTL nor a slow download, queue or encode can stretch it: an image that took longer to make is answered 503 like any other timeout.
+- **Memory and Redis only.** The rendition store is neither read nor written for them, and pre-generation skips the folder. After five minutes a photo the edge does not hold is made again.
+- **`Cache-Control` is that of any image**: the edge keeps a photo until it is purged.
+
+Django does the rest (`grooveshop-django-api`, `src/user/services/photo_removal.py`): it deletes the original, waits longer than a copy can live, and purges the edge, which then finds nothing here to fetch again. No call to this service is needed, and a replica that is cut off, restarting or slow changes nothing. The one assumption is that the clocks of the pods and of Django agree to well within the margin that wait adds. Raise the time there before raising it here.
+
+Copies stored by a release before this rule are never read again. Their bytes stay in the bucket until its lifecycle rule or a tenant flush removes them.
+
 ## Per-Tenant Cache Flush
 
 ```http
