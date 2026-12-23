@@ -374,6 +374,56 @@ describe('imageStreamService', () => {
 			expect(res.end).toHaveBeenCalledWith(Buffer.from('photo'))
 		})
 
+		describe('in the caches in front of the service', () => {
+			const HOUR = 'max-age=3600, s-maxage=3600, public, immutable'
+
+			function photoRequest(): CacheImageRequest {
+				const request = createRequest()
+				request.resourceTarget = 'http://backend/media/acme/uploads/users%2Fa.png'
+				return request
+			}
+
+			it('may be kept for an hour when it was just made', async () => {
+				const res = createMockResponse()
+
+				await answer(res, 0)
+
+				expect(headerValue(res, 'Cache-Control')).toBe(HOUR)
+				expect(new Date(headerValue(res, 'Expires')!).getTime()).toBeLessThanOrEqual(Date.now() + 3_600_000)
+			})
+
+			it('may be kept for an hour when it was cached', async () => {
+				const res = createMockResponse()
+				primeHit(createProcessedImage('photo', { publicTTL: 31_104_000_000 }))
+
+				await service.processAndStream(createContext(), photoRequest(), res)
+
+				expect(headerValue(res, 'Cache-Control')).toBe(HOUR)
+			})
+
+			it('may be kept for an hour more after a 304', async () => {
+				const res = createMockResponse()
+				const cached = createProcessedImage('photo', { publicTTL: 31_104_000_000 })
+				primeHit(cached)
+
+				await service.processAndStream(createContext(), photoRequest(), res, createMockRequest({
+					'if-none-match': generateWeakETag(cached.metadata.size, cached.metadata.dateCreated, cached.metadata.format),
+				}))
+
+				expect(res.status).toHaveBeenCalledWith(304)
+				expect(headerValue(res, 'Cache-Control')).toBe(HOUR)
+			})
+
+			it('keeps a public lifetime that is configured shorter', async () => {
+				const res = createMockResponse()
+				primeHit(createProcessedImage('photo', { publicTTL: 60_000 }))
+
+				await service.processAndStream(createContext(), photoRequest(), res)
+
+				expect(headerValue(res, 'Cache-Control')).toBe('max-age=60, s-maxage=60, public, immutable')
+			})
+		})
+
 		it('refuses, as a timeout, one that took longer than its lifetime to make', async () => {
 			const res = createMockResponse()
 

@@ -13,3 +13,10 @@ export const PROFILE_PHOTO_FOLDER = 'users'
  * to well within that margin.
  */
 export const PROFILE_PHOTO_LIFETIME_MS = 5 * 60 * 1000
+
+/**
+ * How long, in seconds, Cloudflare and a browser may keep a profile photo they
+ * were given. Django's purge makes a removal quicker than that. A photo in use
+ * is encoded again about as often.
+ */
+export const PROFILE_PHOTO_CACHE_SECONDS = 3600

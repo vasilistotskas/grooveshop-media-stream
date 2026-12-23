@@ -25,6 +25,12 @@ const OPTIONS = '64/64/contain/entropy/transparent/5/80.webp'
 const LIFETIME_MS = 5 * 60 * 1000
 const PUBLIC = 'max-age=31104000, s-maxage=31104000, public, immutable, stale-while-revalidate=604800, stale-if-error=2592000'
 
+const PHOTO = 'max-age=3600, s-maxage=3600, public, immutable'
+
+function route(path: string): string {
+	return `/media_stream-image/media/${TENANT}/uploads/${path}/${OPTIONS}`
+}
+
 /** Other spellings of the path `{folder}/{name}`. */
 function spellings(folder: string, name: string): string[] {
 	return [
@@ -54,7 +60,7 @@ describe('profile photos and every other image (e2e)', () => {
 	const redisSockets = new Set<Socket>()
 
 	function image(replica: INestApplication, path: string): request.Test {
-		return request(replica.getHttpServer()).get(`/media_stream-image/media/${TENANT}/uploads/${path}/${OPTIONS}`)
+		return request(replica.getHttpServer()).get(route(path))
 	}
 
 	function fetches(name: string): number {
@@ -145,12 +151,22 @@ describe('profile photos and every other image (e2e)', () => {
 		redisProxy.close()
 		vi.unstubAllEnvs()
 
-		const redis = new Redis(Number(process.env.REDIS_PORT ?? 6379), process.env.REDIS_HOST ?? 'localhost')
-		const kept = await redis.keys(`image:${TENANT}:*`)
-		if (kept.length > 0) {
-			await redis.del(kept)
+		// The settings the replicas read, without the proxy.
+		const redis = new Redis({
+			host: process.env.REDIS_HOST ?? 'localhost',
+			port: Number(process.env.REDIS_PORT ?? 6379),
+			password: process.env.REDIS_PASSWORD || undefined,
+			db: Number(process.env.REDIS_DB ?? 0),
+		})
+		try {
+			const kept = await redis.keys(`image:${TENANT}:*`)
+			if (kept.length > 0) {
+				await redis.del(kept)
+			}
 		}
-		await redis.quit()
+		finally {
+			await redis.quit()
+		}
 	})
 
 	describe('profile photo', () => {
@@ -159,7 +175,7 @@ describe('profile photos and every other image (e2e)', () => {
 				toFake: ['Date'],
 			})
 			const [a, b] = replicas
-			await image(a, 'users/one.png').expect(200).expect('Cache-Control', PUBLIC)
+			await image(a, 'users/one.png').expect(200)
 
 			vi.advanceTimersByTime(LIFETIME_MS - 60_000)
 			// From Redis, and copied into the memory of the other replica.
@@ -169,6 +185,17 @@ describe('profile photos and every other image (e2e)', () => {
 			vi.advanceTimersByTime(60_000)
 			await image(b, 'users/one.png').expect(200)
 			expect(fetches('one.png')).toBe(2)
+		})
+
+		it('may be kept for an hour by the caches in front, whatever answers', async () => {
+			const [a, b] = replicas
+			const made = await image(a, 'users/kept.png').expect(200)
+			const cached = await image(b, 'users/kept.png').expect(200)
+			const head = await request(b.getHttpServer()).head(route('users/kept.png')).expect(200)
+			const same = await image(b, 'users/kept.png').set('If-None-Match', cached.headers.etag).expect(304)
+
+			expect([made, cached, head, same].map(response => response.headers['cache-control'])).toEqual(Array.from({ length: 4 }).fill(PHOTO))
+			expect(fetches('kept.png')).toBe(1)
 		})
 
 		it.each(spellings('users', 'address.png'))('has one address: %s is refused', async (spelling) => {
@@ -203,7 +230,10 @@ describe('profile photos and every other image (e2e)', () => {
 	// got a life of their own (3.15.7).
 	describe('any other image', () => {
 		it('keeps its id, its headers and its stored copy', async () => {
-			await image(replicas[0], 'products/one.png').expect(200).expect('Cache-Control', PUBLIC)
+			const made = await image(replicas[0], 'products/one.png').expect(200)
+			const head = await request(replicas[0].getHttpServer()).head(route('products/one.png')).expect(200)
+			const same = await image(replicas[0], 'products/one.png').set('If-None-Match', made.headers.etag).expect(304)
+			expect([made, head, same].map(response => response.headers['cache-control'])).toEqual([PUBLIC, PUBLIC, PUBLIC])
 
 			await vi.waitFor(() => expect(puts).toHaveLength(1))
 			expect(puts[0]).toMatch(new RegExp(`^/renditions/${TENANT}/[0-9a-f-]{36}$`))
