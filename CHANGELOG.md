@@ -1,3 +1,9 @@
+# [3.16.0](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.15.7...v3.16.0) (2026-12-23)
+
+### Features
+
+* **cache:** a copy of a profile photo lives five minutes ([#116](https://github.com/vasilistotskas/grooveshop-media-stream/issues/116)) ([53abf2e](https://github.com/vasilistotskas/grooveshop-media-stream/commit/53abf2e1bcf2734f4d487f39871a3f9648cf274c)), references [#114](https://github.com/vasilistotskas/grooveshop-media-stream/issues/114)
+
 ## [3.15.7](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.15.6...v3.15.7) (2026-12-17)
 
 ### Bug Fixes
