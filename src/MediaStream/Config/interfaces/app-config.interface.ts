@@ -96,7 +96,10 @@ export interface HttpHealthCheckConfig {
 }
 
 export interface HttpConfig {
+	/** Longest wait for the response headers (ms). */
 	timeout: number
+	/** Longest an upstream body may take after its headers (ms). */
+	bodyTimeout: number
 	maxRetries: number
 	retryDelay: number
 	maxRetryDelay: number

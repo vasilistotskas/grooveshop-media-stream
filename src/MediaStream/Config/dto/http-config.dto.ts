@@ -49,6 +49,11 @@ export class HttpConfigDto {
 	timeout!: number
 
 	@IsNumber()
+	@Min(1000)
+	@Max(300000)
+	bodyTimeout!: number
+
+	@IsNumber()
 	@Min(0)
 	@Max(10)
 	maxRetries!: number
