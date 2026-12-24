@@ -37,7 +37,10 @@ export default class FetchResourceResponseJob {
 				// so the caller can apply negative-cache logic based on status.
 				// A 4xx is a missing or forbidden image, not a fault of either
 				// service: WARN. A 5xx is the backend failing: ERROR.
-				const detail = `Upstream returned ${error.response.status} for ${request.resourceTarget}: ${JSON.stringify(error.toJSON())}`
+				// Named fields only: the error also carries the request config, with
+				// its headers and both connection pools, and serialising it throws on
+				// a BigInt.
+				const detail = `Upstream returned ${error.response.status} for ${request.resourceTarget} (GET, ${error.code}): ${error.message}`
 				if (error.response.status >= 500) {
 					CorrelatedLogger.error(detail, undefined, FetchResourceResponseJob.name)
 				}

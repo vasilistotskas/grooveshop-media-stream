@@ -7,6 +7,7 @@ import type { CircuitBreakerPersistedState } from '../utils/circuit-breaker.js'
 import { Agent as HttpAgent } from 'node:http'
 import { Agent as HttpsAgent } from 'node:https'
 import { performance } from 'node:perf_hooks'
+import { Readable } from 'node:stream'
 import { HttpService } from '@nestjs/axios'
 import { Injectable } from '@nestjs/common'
 import { lastValueFrom, retry, tap, throwError, timer } from 'rxjs'
@@ -32,7 +33,7 @@ const RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504])
 
 interface HttpErrorLike {
 	code?: string
-	response?: { status?: number }
+	response?: { status?: number, data?: unknown }
 }
 
 /**
@@ -179,6 +180,10 @@ export class HttpClientService implements OnModuleInit, OnModuleDestroy {
 		try {
 			const response = await lastValueFrom(
 				requestFn().pipe(
+					// Ahead of the retry, so that every refused attempt is covered.
+					tap({
+						error: (error: unknown) => this.discardErrorBody(error),
+					}),
 					retry({
 						count: this.maxRetries,
 						delay: (error: unknown, retryCount: number) => {
@@ -250,6 +255,18 @@ export class HttpClientService implements OnModuleInit, OnModuleDestroy {
 			if (isHalfOpenTrial) {
 				this.circuitBreaker.releaseHalfOpenTrial()
 			}
+		}
+	}
+
+	/**
+	 * A refused `responseType: 'stream'` request still carries its body as an
+	 * unread stream, which keeps its socket out of the pool until the upstream
+	 * closes the connection. Nothing reads that body, so drop it.
+	 */
+	private discardErrorBody(error: unknown): void {
+		const body = (error as HttpErrorLike | null)?.response?.data
+		if (body instanceof Readable) {
+			body.destroy()
 		}
 	}
 
