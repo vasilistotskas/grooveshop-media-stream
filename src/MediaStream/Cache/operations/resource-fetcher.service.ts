@@ -168,7 +168,7 @@ export class ResourceFetcher {
 		const negativeCached = await this.cacheManager.get<{ status: number, timestamp: number }>(namespace, negativeCacheKey)
 		if (negativeCached && Date.now() - negativeCached.timestamp < this.negativeCacheTtl * 1000) {
 			CorrelatedLogger.debug(`Negative cache hit for ${request.resourceTarget}`, ResourceFetcher.name)
-			throw new UnableToFetchResourceException(request.resourceTarget)
+			throw new UnableToFetchResourceException(request.resourceTarget, negativeCached.status)
 		}
 
 		const response = await this.fetchResourceResponseJob.handle(request)
@@ -179,7 +179,7 @@ export class ResourceFetcher {
 				timestamp: Date.now(),
 			}, this.negativeCacheTtl)
 			CorrelatedLogger.warn(`Caching negative result for ${request.resourceTarget} (status: ${status})`, ResourceFetcher.name)
-			throw new UnableToFetchResourceException(request.resourceTarget)
+			throw new UnableToFetchResourceException(request.resourceTarget, status)
 		}
 
 		if (!response.data || typeof response.data.pipe !== 'function') {
@@ -220,8 +220,11 @@ export class ResourceFetcher {
 				throw error
 			}
 			if (signal.aborted) {
+				if (log) {
+					log.inputBytes = guard.bytes
+				}
 				CorrelatedLogger.error(`Upstream body for ${request.resourceTarget} did not finish within ${this.bodyTimeoutMs}ms`, undefined, ResourceFetcher.name)
-				throw new UnableToFetchResourceException(request.resourceTarget)
+				throw new UnableToFetchResourceException(request.resourceTarget, null)
 			}
 			CorrelatedLogger.error(`Failed to store ${request.resourceTarget} to ${tempPath}: ${errorMessage(error)}`, error instanceof Error
 				? error.stack

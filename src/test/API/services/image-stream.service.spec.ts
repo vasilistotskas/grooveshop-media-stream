@@ -14,10 +14,12 @@ import { PROFILE_PHOTO_LIFETIME_MS } from '#microservice/common/constants/profil
 import { CircuitBreakerOpenError, DefaultImageFallbackError, ProcessingOverloadedError, ProcessingTimeoutError, SvgSanitizationError, UnsupportedSourceFormatError, UpstreamResourceTooLargeError } from '#microservice/common/errors/media-stream.errors'
 import { generateWeakETag } from '#microservice/common/utils/etag.util'
 import { RequestDeduplicator } from '#microservice/common/utils/request-deduplication.util'
+import { ConfigService } from '#microservice/Config/config.service'
 import { requestContextStorage } from '#microservice/Correlation/async-local-storage'
 import { CorrelatedLogger } from '#microservice/Correlation/utils/logger.util'
 import ResourceMetaData from '#microservice/HTTP/dto/resource-meta-data.dto'
 import { MetricsService } from '#microservice/Metrics/services/metrics.service'
+import { createConfigServiceMock } from '../../helpers/config-service.mock.js'
 import 'reflect-metadata'
 
 /**
@@ -158,6 +160,10 @@ describe('imageStreamService', () => {
 				{ provide: CacheImageResourceOperation, useValue: cacheOp },
 				{ provide: MetricsService, useValue: metricsService },
 				{ provide: RequestDeduplicator, useValue: deduplicator },
+				{
+					provide: ConfigService,
+					useValue: createConfigServiceMock({ 'cache.image.negativeCacheTtl': 120 }),
+				},
 			],
 		}).compile()
 
@@ -306,6 +312,10 @@ describe('imageStreamService', () => {
 						{ provide: CacheImageResourceOperation, useValue: cacheOp },
 						{ provide: MetricsService, useValue: metricsService },
 						{ provide: RequestDeduplicator, useValue: real },
+						{
+							provide: ConfigService,
+							useValue: createConfigServiceMock(),
+						},
 					],
 				}).compile()
 				isolated = module.get(ImageStreamService)
@@ -486,7 +496,7 @@ describe('imageStreamService', () => {
 		it('serves the default image for an unfetchable source without an ERROR line (the fetch already logged why)', async () => {
 			const error = vi.spyOn(CorrelatedLogger, 'error')
 			const res = createMockResponse()
-			cacheOp.execute.mockRejectedValue(new UnableToFetchResourceException('http://backend/missing.png'))
+			cacheOp.execute.mockRejectedValue(new UnableToFetchResourceException('http://backend/missing.png', 404))
 
 			await service.processAndStream(createContext(), createRequest(), res)
 
@@ -494,6 +504,79 @@ describe('imageStreamService', () => {
 			expect(error).not.toHaveBeenCalled()
 			expect(metricsService.recordError).toHaveBeenCalledWith('image_request', 'UnableToFetchResourceException')
 			error.mockRestore()
+		})
+
+		const KEPT = 'max-age=120, s-maxage=120, public'
+		const unfetchable = (status: number | null) => new UnableToFetchResourceException('http://backend/a.png', status)
+
+		it.each([
+			[
+				'a source the upstream does not have (404)',
+				unfetchable(404),
+				KEPT,
+			],
+			[
+				'a source the upstream refuses (403)',
+				unfetchable(403),
+				KEPT,
+			],
+			[
+				'a source over its size limit',
+				new UpstreamResourceTooLargeError('too large'),
+				KEPT,
+			],
+			[
+				'a source of no supported format',
+				new UnsupportedSourceFormatError('not an image'),
+				KEPT,
+			],
+			[
+				'a timeout, a refused connection or a stalled body',
+				unfetchable(null),
+				'no-store',
+			],
+			[
+				'an upstream 408',
+				unfetchable(408),
+				'no-store',
+			],
+			[
+				'an upstream 429',
+				unfetchable(429),
+				'no-store',
+			],
+			[
+				'an upstream 500',
+				unfetchable(500),
+				'no-store',
+			],
+			[
+				'an upstream 503',
+				unfetchable(503),
+				'no-store',
+			],
+			[
+				'an open circuit breaker',
+				new CircuitBreakerOpenError(),
+				'no-store',
+			],
+			[
+				'an SVG the sanitiser gave up on',
+				new SvgSanitizationError('worker failed'),
+				'no-store',
+			],
+			[
+				'any other failure',
+				new Error('boom'),
+				'no-store',
+			],
+		])('says what a cache may keep of the default image after %s', async (_cause, error, expected) => {
+			const res = createMockResponse()
+			cacheOp.execute.mockRejectedValue(error)
+
+			await service.processAndStream(createContext(), createRequest(), res)
+
+			expect(headerValue(res, 'Cache-Control')).toBe(expected)
 		})
 
 		it('propagates capacity errors (overloaded, timed out) instead of serving the default image', async () => {

@@ -93,6 +93,15 @@ describe('hTTP Config DTOs', () => {
 			expect(errors.some(error => error.property === 'retryDelay')).toBe(true)
 		})
 
+		it('should reject a body timeout that is not a whole number of milliseconds', async () => {
+			const errors = await validate(plainToInstance(HttpConfigDto, {
+				...httpDefaults(),
+				bodyTimeout: 1000.5,
+			}))
+
+			expect(errors.map(error => error.property)).toEqual(['bodyTimeout'])
+		})
+
 		it('should surface nested circuit-breaker violations', async () => {
 			const plain = httpDefaults()
 			plain.circuitBreaker.failureThreshold = 0

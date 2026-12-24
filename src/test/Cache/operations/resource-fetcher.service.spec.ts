@@ -7,7 +7,6 @@ import { PassThrough, Readable, Writable } from 'node:stream'
 import { Test, TestingModule } from '@nestjs/testing'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import CacheImageRequest, { ResizeOptions } from '#microservice/API/dto/cache-image-request.dto'
-import UnableToFetchResourceException from '#microservice/API/exceptions/unable-to-fetch-resource.exception'
 import UnableToStoreFetchedResourceException from '#microservice/API/exceptions/unable-to-store-fetched-resource.exception'
 import { ResourceFetcher } from '#microservice/Cache/operations/resource-fetcher.service'
 import { MultiLayerCacheManager } from '#microservice/Cache/services/multi-layer-cache.manager'
@@ -351,7 +350,7 @@ describe('resourceFetcher', () => {
 		it('records upstream failures under a tenant-namespaced key and rejects', async () => {
 			fetchJob.handle.mockResolvedValue({ status: 404, headers: {}, data: null } as any)
 
-			await expect(fetcher.fetchToTempFile(requestFor('acme'), 'shared-id', '/tmp/id.rst')).rejects.toBeInstanceOf(UnableToFetchResourceException)
+			await expect(fetcher.fetchToTempFile(requestFor('acme'), 'shared-id', '/tmp/id.rst')).rejects.toMatchObject({ upstreamStatus: 404 })
 
 			expect(cacheManager.set).toHaveBeenCalledWith('image:acme', 'negative:shared-id', expect.objectContaining({ status: 404 }), 300)
 			expect(cacheStore.has('image:acme:negative:shared-id')).toBe(true)
@@ -360,11 +359,11 @@ describe('resourceFetcher', () => {
 
 		it('short-circuits a fetch while the negative entry is fresh', async () => {
 			cacheStore.set('image:acme:negative:shared-id', {
-				status: 404,
+				status: 502,
 				timestamp: Date.now(),
 			})
 
-			await expect(fetcher.fetchToTempFile(requestFor('acme'), 'shared-id', '/tmp/id.rst')).rejects.toBeInstanceOf(UnableToFetchResourceException)
+			await expect(fetcher.fetchToTempFile(requestFor('acme'), 'shared-id', '/tmp/id.rst')).rejects.toMatchObject({ upstreamStatus: 502 })
 			expect(fetchJob.handle).not.toHaveBeenCalled()
 		})
 

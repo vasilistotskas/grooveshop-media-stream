@@ -9,7 +9,6 @@ import { HttpModule as NestHttpModule } from '@nestjs/axios'
 import { Test } from '@nestjs/testing'
 import { describe, expect, it, vi } from 'vitest'
 import CacheImageRequest, { ResizeOptions } from '#microservice/API/dto/cache-image-request.dto'
-import UnableToFetchResourceException from '#microservice/API/exceptions/unable-to-fetch-resource.exception'
 import { ResourceFetcher } from '#microservice/Cache/operations/resource-fetcher.service'
 import { MultiLayerCacheManager } from '#microservice/Cache/services/multi-layer-cache.manager'
 import { RedisCacheService } from '#microservice/Cache/services/redis-cache.service'
@@ -110,7 +109,7 @@ describe('resourceFetcher body time limit', () => {
 		)
 
 		try {
-			await expect(fetch('stalled.png')).rejects.toBeInstanceOf(UnableToFetchResourceException)
+			await expect(fetch('stalled.png')).rejects.toMatchObject({ upstreamStatus: null })
 			await expect(access(join(directory, 'stalled.png'))).rejects.toThrow('ENOENT')
 			// The pool holds one socket: this only goes out if it was given back.
 			await expect(fetch('whole.png')).resolves.toEqual({ format: 'png', bytes: PNG.length })

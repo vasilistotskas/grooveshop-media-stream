@@ -48,7 +48,7 @@ export class HttpConfigDto {
 	@Max(300000)
 	timeout!: number
 
-	@IsNumber()
+	@IsInt()
 	@Min(1000)
 	@Max(300000)
 	bodyTimeout!: number

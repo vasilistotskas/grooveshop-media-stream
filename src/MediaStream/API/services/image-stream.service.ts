@@ -6,13 +6,14 @@ import { Injectable } from '@nestjs/common'
 import UnableToFetchResourceException from '#microservice/API/exceptions/unable-to-fetch-resource.exception'
 import CacheImageResourceOperation from '#microservice/Cache/operations/cache-image-resource.operation'
 import { PROFILE_PHOTO_CACHE_SECONDS } from '#microservice/common/constants/profile-photo.constant'
-import { CircuitBreakerOpenError, DefaultImageFallbackError, isRejectedSource, ProcessingOverloadedError, ProcessingTimeoutError } from '#microservice/common/errors/media-stream.errors'
+import { CircuitBreakerOpenError, DefaultImageFallbackError, isRejectedSource, ProcessingOverloadedError, ProcessingTimeoutError, UnsupportedSourceFormatError, UpstreamResourceTooLargeError } from '#microservice/common/errors/media-stream.errors'
 import { getMimeType } from '#microservice/common/utils/content-negotiation.util'
 import { errorMessage } from '#microservice/common/utils/error-message.util'
 import { checkETagMatch, checkIfModifiedSince, formatLastModified, generateWeakETag } from '#microservice/common/utils/etag.util'
 import { isProfilePhoto, profilePhotoTimeLeft } from '#microservice/common/utils/profile-photo.util'
 import { sizeKey } from '#microservice/common/utils/rendition.util'
 import { RequestDeduplicator } from '#microservice/common/utils/request-deduplication.util'
+import { ConfigService } from '#microservice/Config/config.service'
 import { currentImageRequest } from '#microservice/Correlation/utils/image-request-log.util'
 import { CorrelatedLogger } from '#microservice/Correlation/utils/logger.util'
 import { PerformanceTracker } from '#microservice/Correlation/utils/performance-tracker.util'
@@ -60,6 +61,21 @@ function cachingOf(request: CacheImageRequest, metadata: ResourceMetaData): { ca
 	return { cacheControl: `max-age=${seconds}, s-maxage=${seconds}, public, immutable`, lifetimeMs: seconds * 1000 }
 }
 
+/**
+ * What a cache may keep of the default image sent in an image's place. Only a
+ * refusal that will be repeated is kept, as long as a missing source is
+ * remembered here; after any other failure the next request asks again, so
+ * that a healthy image is not hidden behind the default one.
+ */
+function fallbackCachingOf(cause: unknown, seconds: number): string {
+	const lasting = (cause instanceof UnableToFetchResourceException && cause.missing)
+		|| cause instanceof UpstreamResourceTooLargeError
+		|| cause instanceof UnsupportedSourceFormatError
+	return lasting
+		? `max-age=${seconds}, s-maxage=${seconds}, public`
+		: 'no-store'
+}
+
 function etagFor(metadata: ResourceMetaData): string {
 	return generateWeakETag(metadata.size || 0, metadata.dateCreated, metadata.format)
 }
@@ -70,11 +86,16 @@ function etagFor(metadata: ResourceMetaData): string {
  */
 @Injectable()
 export class ImageStreamService {
+	private readonly negativeCacheTtl: number
+
 	constructor(
 		private readonly cacheImageResourceOperation: CacheImageResourceOperation,
 		private readonly metricsService: MetricsService,
 		private readonly requestDeduplicator: RequestDeduplicator<ProcessedImage>,
-	) {}
+		configService: ConfigService,
+	) {
+		this.negativeCacheTtl = configService.get('cache.image.negativeCacheTtl')
+	}
 
 	/**
 	 * Everything that fails in here is answered with the fallback image; only
@@ -214,6 +235,7 @@ export class ImageStreamService {
 				log.outputBytes = imageBuffer.length
 			}
 			res.header('Content-Type', getMimeType(format))
+			res.header('Cache-Control', fallbackCachingOf(cause, this.negativeCacheTtl))
 			res.send(imageBuffer)
 		}
 		catch (error: unknown) {
