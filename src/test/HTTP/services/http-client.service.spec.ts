@@ -1,4 +1,6 @@
 import type { AxiosResponse } from 'axios'
+import type { AddressInfo } from 'node:net'
+import { createServer } from 'node:http'
 import { HttpService, HttpModule as NestHttpModule } from '@nestjs/axios'
 import { Test, TestingModule } from '@nestjs/testing'
 import { AxiosError } from 'axios'
@@ -52,6 +54,52 @@ describe('httpClientService', () => {
 
 		it('should load the http configuration group once', () => {
 			expect(mockConfigService.get).toHaveBeenCalledWith('http')
+		})
+	})
+
+	describe('a refused stream request', () => {
+		// The upstream keeps its connections open far longer than a fetch may
+		// take (static-svc: 65 s), so only the client can free the socket.
+		it.each([404, 502])('frees its connection after a %i', async (status) => {
+			const server = createServer((_request, response) => {
+				response.statusCode = status
+				response.end('refused')
+			})
+			server.keepAliveTimeout = 0
+			await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+			const module = await Test.createTestingModule({
+				imports: [NestHttpModule],
+				providers: [
+					HttpClientService,
+					{
+						provide: ConfigService,
+						useValue: createConfigServiceMock({
+							'http.connectionPool.maxSockets': 1,
+							'http.maxRetries': 1,
+							'http.retryDelay': 1,
+							'http.timeout': 1000,
+						}),
+					},
+					{ provide: RedisCacheService, useValue: mockRedisCacheService },
+				],
+			}).compile()
+			const client = module.get(HttpClientService)
+			const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/missing.png`
+
+			try {
+				for (let attempt = 0; attempt < 2; attempt++) {
+					await expect(client.request({ url, responseType: 'stream' }))
+						.rejects
+						.toMatchObject({
+							response: { status },
+						})
+				}
+			}
+			finally {
+				await module.close()
+				server.closeAllConnections()
+				server.close()
+			}
 		})
 	})
 
