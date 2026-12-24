@@ -1,3 +1,9 @@
+## [3.16.1](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.16.0...v3.16.1) (2026-12-24)
+
+### Bug Fixes
+
+* **fetch:** a refused source is logged by its fields and frees its connection ([#122](https://github.com/vasilistotskas/grooveshop-media-stream/issues/122)) ([7de737e](https://github.com/vasilistotskas/grooveshop-media-stream/commit/7de737e74750045664f709edbb03399764ed096d)), closes [#121](https://github.com/vasilistotskas/grooveshop-media-stream/issues/121)
+
 # [3.16.0](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.15.7...v3.16.0) (2026-12-23)
 
 ### Features

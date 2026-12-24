@@ -88,6 +88,33 @@ describe('fetchResourceResponseJob', () => {
 			})
 		})
 
+		it('answers a 404 whose request config cannot be serialised', async () => {
+			const warn = vi.spyOn(CorrelatedLogger, 'warn').mockImplementation(() => {})
+			const config = {
+				headers: new AxiosHeaders(),
+				startedAt: 1n,
+			}
+			httpClientService.request.mockRejectedValue(new AxiosError('Request failed with status code 404', 'ERR_BAD_REQUEST', config as any, null, {
+				status: 404,
+				statusText: 'Not Found',
+				headers: {} as any,
+				config: config as any,
+				data: null,
+			} as any))
+
+			const result = await job.handle(new CacheImageRequest({
+				resourceTarget: 'http://example.com/image.jpg',
+				resizeOptions: new ResizeOptions(),
+			}))
+
+			expect(result.status).toBe(404)
+			expect(warn).toHaveBeenCalledWith(
+				'Upstream returned 404 for http://example.com/image.jpg (GET, ERR_BAD_REQUEST): Request failed with status code 404',
+				'FetchResourceResponseJob',
+			)
+			warn.mockRestore()
+		})
+
 		it.each([
 			[404, 'warn'],
 			[403, 'warn'],
