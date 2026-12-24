@@ -1,3 +1,9 @@
+## [3.16.3](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.16.2...v3.16.3) (2026-12-24)
+
+### Bug Fixes
+
+* **fetch:** an upstream body has a time limit ([#124](https://github.com/vasilistotskas/grooveshop-media-stream/issues/124)) ([a7b60e6](https://github.com/vasilistotskas/grooveshop-media-stream/commit/a7b60e65eea33dd85f94f747d90fba80259c4d89))
+
 ## [3.16.2](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.16.1...v3.16.2) (2026-12-24)
 
 ### Bug Fixes
