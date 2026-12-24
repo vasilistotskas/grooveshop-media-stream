@@ -1,3 +1,9 @@
+## [3.16.5](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.16.4...v3.16.5) (2026-12-24)
+
+### Bug Fixes
+
+* **youtube:** ask for the best poster a video has, in the frame's shape ([#127](https://github.com/vasilistotskas/grooveshop-media-stream/issues/127)) ([004a629](https://github.com/vasilistotskas/grooveshop-media-stream/commit/004a629f782eb1cb9eaaae805b1215b315be51bc))
+
 ## [3.16.4](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.16.3...v3.16.4) (2026-12-24)
 
 ### Bug Fixes
