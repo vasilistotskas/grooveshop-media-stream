@@ -9,7 +9,7 @@ import { AxiosError } from 'axios'
 import { Observable, of, throwError } from 'rxjs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RedisCacheService } from '#microservice/Cache/services/redis-cache.service'
-import { CircuitBreakerOpenError, UnsupportedSourceFormatError, UpstreamBodyTimeoutError } from '#microservice/common/errors/media-stream.errors'
+import { CircuitBreakerOpenError, UnsupportedSourceFormatError, UpstreamBodyError, UpstreamBodyTimeoutError } from '#microservice/common/errors/media-stream.errors'
 import { ConfigService } from '#microservice/Config/config.service'
 import { CorrelatedLogger } from '#microservice/Correlation/utils/logger.util'
 import { HttpClientService } from '#microservice/HTTP/services/http-client.service'
@@ -90,7 +90,7 @@ describe('httpClientService', () => {
 
 			try {
 				for (let attempt = 0; attempt < 2; attempt++) {
-					await expect(client.request({ url, responseType: 'stream' }))
+					await expect(client.stream({ url }))
 						.rejects
 						.toMatchObject({
 							response: { status },
@@ -162,7 +162,7 @@ describe('httpClientService', () => {
 
 		it.each([
 			['stall', UpstreamBodyTimeoutError],
-			['cut', Error],
+			['cut', UpstreamBodyError],
 		])('opens on bodies that %s after their headers', async (path, error) => {
 			await expect(read(path)).rejects.toBeInstanceOf(error)
 			await expect(read(path)).rejects.toBeInstanceOf(error)
@@ -192,6 +192,50 @@ describe('httpClientService', () => {
 
 			// One failure of one counted request: below the minimum, so still closed.
 			await expect(read('whole')).resolves.toBeUndefined()
+		})
+
+		/** Two stalled bodies open the breaker; the wait lets it try again. */
+		const halfOpen = async () => {
+			await expect(read('stall')).rejects.toBeInstanceOf(UpstreamBodyTimeoutError)
+			await expect(read('stall')).rejects.toBeInstanceOf(UpstreamBodyTimeoutError)
+			await new Promise(resolve => setTimeout(resolve, RESET_MS + 20))
+		}
+
+		it('admits another trial after one that counts neither way', async () => {
+			await halfOpen()
+			const refusing = new Writable({
+				write: (_chunk, _encoding, callback) => callback(new UnsupportedSourceFormatError()),
+			})
+
+			await expect(read('whole', refusing)).rejects.toBeInstanceOf(UnsupportedSourceFormatError)
+
+			await expect(read('whole')).resolves.toBeUndefined()
+		})
+
+		it('ignores a body that ends after the breaker it was admitted by has moved on', async () => {
+			const early = await client.stream({
+				url: url('whole'),
+			})
+			await halfOpen()
+			const trial = await client.stream({
+				url: url('whole'),
+			})
+
+			await early.pipeBody(new PassThrough(), sink())
+
+			// Still half-open, its one trial still taken.
+			expect(client.getStats().circuitBreakerState).toBe('half-open')
+			await expect(client.stream({
+				url: url('whole'),
+			})).rejects.toBeInstanceOf(CircuitBreakerOpenError)
+			await trial.pipeBody(new PassThrough(), sink())
+		})
+
+		it('counts a request as it ends, not as its headers arrive', async () => {
+			await read('whole')
+			await expect(read('stall')).rejects.toBeInstanceOf(UpstreamBodyTimeoutError)
+
+			expect(client.getStats()).toMatchObject({ totalRequests: 2, successfulRequests: 1, failedRequests: 1 })
 		})
 
 		it('holds the half-open trial until its body ends, and reopens when it stalls', async () => {
@@ -249,37 +293,37 @@ describe('httpClientService', () => {
 
 		it('does not count a YouTube outage against the backend', async () => {
 			const recordFailure = vi.spyOn((service as any).circuitBreaker, 'recordFailure')
-			vi.spyOn(httpService, 'request').mockReturnValue(outage())
+			vi.spyOn(httpService, 'get').mockReturnValue(outage())
 
-			await expect(service.request({ url: POSTER })).rejects.toThrow('Service Unavailable')
+			await expect(service.get(POSTER)).rejects.toThrow('Service Unavailable')
 
 			expect(recordFailure).not.toHaveBeenCalled()
 		})
 
 		it('does not let a YouTube success hide a backend outage', async () => {
 			const recordSuccess = vi.spyOn((service as any).circuitBreaker, 'recordSuccess')
-			vi.spyOn(httpService, 'request').mockReturnValue(of(answered))
+			vi.spyOn(httpService, 'get').mockReturnValue(of(answered))
 
-			await service.request({ url: POSTER })
+			await service.get(POSTER)
 
 			expect(recordSuccess).not.toHaveBeenCalled()
 		})
 
 		it('still counts a backend outage', async () => {
 			const recordFailure = vi.spyOn((service as any).circuitBreaker, 'recordFailure')
-			vi.spyOn(httpService, 'request').mockReturnValue(outage())
+			vi.spyOn(httpService, 'get').mockReturnValue(outage())
 
-			await expect(service.request({ url: BACKEND })).rejects.toThrow('Service Unavailable')
+			await expect(service.get(BACKEND)).rejects.toThrow('Service Unavailable')
 
 			expect(recordFailure).toHaveBeenCalledOnce()
 		})
 
 		it('fetches a poster while the backend\'s breaker is open, and refuses the backend', async () => {
 			vi.spyOn((service as any).circuitBreaker, 'allowRequest').mockReturnValue(false)
-			vi.spyOn(httpService, 'request').mockReturnValue(of(answered))
+			vi.spyOn(httpService, 'get').mockReturnValue(of(answered))
 
-			await expect(service.request({ url: POSTER })).resolves.toBe(answered)
-			await expect(service.request({ url: BACKEND })).rejects.toBeInstanceOf(CircuitBreakerOpenError)
+			await expect(service.get(POSTER)).resolves.toBe(answered)
+			await expect(service.get(BACKEND)).rejects.toBeInstanceOf(CircuitBreakerOpenError)
 		})
 	})
 

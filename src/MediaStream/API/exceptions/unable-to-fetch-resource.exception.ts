@@ -12,13 +12,20 @@ export default class UnableToFetchResourceException extends MediaStreamError {
 		)
 	}
 
-	/** The source said it has no such image for us, as opposed to a failure that may pass. */
+	/** No whole answer, or one that says to come back. */
+	get passing(): boolean {
+		const status = this.upstreamStatus
+		return status === null
+			|| status >= HttpStatus.INTERNAL_SERVER_ERROR
+			|| status === HttpStatus.REQUEST_TIMEOUT
+			|| status === HttpStatus.TOO_MANY_REQUESTS
+	}
+
+	/** The source said it has no such image for us. A redirect, which is not followed, is neither. */
 	get missing(): boolean {
 		const status = this.upstreamStatus
-		return status !== null
+		return !this.passing
+			&& status !== null
 			&& status >= HttpStatus.BAD_REQUEST
-			&& status < HttpStatus.INTERNAL_SERVER_ERROR
-			&& status !== HttpStatus.REQUEST_TIMEOUT
-			&& status !== HttpStatus.TOO_MANY_REQUESTS
 	}
 }

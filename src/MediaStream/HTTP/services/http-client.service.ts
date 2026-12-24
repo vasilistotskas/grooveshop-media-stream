@@ -14,7 +14,7 @@ import { HttpService } from '@nestjs/axios'
 import { Injectable } from '@nestjs/common'
 import { lastValueFrom, retry, tap, throwError, timer } from 'rxjs'
 import { RedisCacheService } from '#microservice/Cache/services/redis-cache.service'
-import { CircuitBreakerOpenError, MediaStreamError, UpstreamBodyTimeoutError } from '#microservice/common/errors/media-stream.errors'
+import { CircuitBreakerOpenError, MediaStreamError, UpstreamBodyError, UpstreamBodyTimeoutError } from '#microservice/common/errors/media-stream.errors'
 import { errorMessage } from '#microservice/common/utils/error-message.util'
 import { isThirdPartyImageUrl } from '#microservice/common/utils/third-party-image-host.util'
 import { ConfigService } from '#microservice/Config/config.service'
@@ -129,10 +129,6 @@ export class HttpClientService implements OnModuleInit, OnModuleDestroy {
 		return this.settledOnAnswer(await this.executeRequest(url, () => this.httpService.get<T>(url, this.prepareConfig(config))))
 	}
 
-	async request<T = unknown>(config: AxiosRequestConfig): Promise<AxiosResponse<T>> {
-		return this.settledOnAnswer(await this.executeRequest(config.url, () => this.httpService.request<T>(this.prepareConfig(config))))
-	}
-
 	/**
 	 * A request whose body the caller reads. Headers alone say nothing about an
 	 * upstream that then goes silent, so the breaker hears of it from
@@ -162,6 +158,7 @@ export class HttpClientService implements OnModuleInit, OnModuleDestroy {
 	}
 
 	private settledOnAnswer<T>({ response, settle }: Answered<T>): AxiosResponse<T> {
+		this.stats.successfulRequests++
 		settle('success')
 		return response
 	}
@@ -180,12 +177,20 @@ export class HttpClientService implements OnModuleInit, OnModuleDestroy {
 				outcome = 'failure'
 				throw new UpstreamBodyTimeoutError(this.bodyTimeout)
 			}
-			outcome = isOwnFault(error)
-				? 'neither'
-				: 'failure'
-			throw error
+			if (isOwnFault(error)) {
+				outcome = 'neither'
+				throw error
+			}
+			outcome = 'failure'
+			throw new UpstreamBodyError(`Upstream body broke off: ${errorMessage(error)}`)
 		}
 		finally {
+			if (outcome === 'failure') {
+				this.stats.failedRequests++
+			}
+			else {
+				this.stats.successfulRequests++
+			}
 			settle(outcome)
 		}
 	}
@@ -233,8 +238,15 @@ export class HttpClientService implements OnModuleInit, OnModuleDestroy {
 			}
 			isHalfOpenTrial = this.circuitBreaker.getState() === CircuitState.HALF_OPEN
 		}
+		const admittedIn = this.circuitBreaker.getEpoch()
 
 		const settle = (outcome: Outcome): void => {
+			// A body can end long after the breaker moved on: a late success
+			// would close it without a trial, a late failure hold it open
+			// longer, and a late release free another request's trial.
+			if (this.circuitBreaker.getEpoch() !== admittedIn) {
+				return
+			}
 			if (guarded && outcome === 'success') {
 				this.circuitBreaker.recordSuccess()
 			}
@@ -303,7 +315,6 @@ export class HttpClientService implements OnModuleInit, OnModuleDestroy {
 							}
 						},
 						next: (response: AxiosResponse<T>) => {
-							this.stats.successfulRequests++
 							CorrelatedLogger.debug(`HTTP request succeeded: ${response.config?.method?.toUpperCase()} ${response.config?.url} ${response.status}`, HttpClientService.name)
 						},
 					}),

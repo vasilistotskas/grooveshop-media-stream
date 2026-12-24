@@ -11,7 +11,7 @@ import UnableToStoreFetchedResourceException from '#microservice/API/exceptions/
 import { ResourceFetcher } from '#microservice/Cache/operations/resource-fetcher.service'
 import { MultiLayerCacheManager } from '#microservice/Cache/services/multi-layer-cache.manager'
 import { MAX_FILE_SIZES } from '#microservice/common/constants/image-limits.constant'
-import { UnsupportedSourceFormatError, UpstreamResourceTooLargeError } from '#microservice/common/errors/media-stream.errors'
+import { UnsupportedSourceFormatError, UpstreamBodyError, UpstreamResourceTooLargeError } from '#microservice/common/errors/media-stream.errors'
 import { ConfigService } from '#microservice/Config/config.service'
 import { requestContextStorage } from '#microservice/Correlation/async-local-storage'
 import FetchResourceResponseJob from '#microservice/Processing/jobs/fetch-resource-response.job'
@@ -171,19 +171,19 @@ describe('resourceFetcher', () => {
 		it('rejects a redirect, which has no body to read, before opening the temp file', async () => {
 			fetchJob.handle.mockResolvedValue({ status: 302, headers: {}, data: null } as any)
 
-			await expect(fetcher.fetchToTempFile(requestFor('acme'), 'id', '/tmp/id.rst')).rejects.toBeInstanceOf(UnableToStoreFetchedResourceException)
+			await expect(fetcher.fetchToTempFile(requestFor('acme'), 'id', '/tmp/id.rst')).rejects.toMatchObject({ upstreamStatus: 302, passing: false, missing: false })
 			expect(mockCreateWriteStream).not.toHaveBeenCalled()
 		})
 
-		it('removes the partial temp file and throws UnableToStoreFetchedResourceException when the upstream stream errors', async () => {
-			const upstream = new PassThrough()
-			fetchJob.handle.mockResolvedValue(streamedResponse(upstream))
+		it('removes the partial temp file and calls the source unfetchable when it breaks the body off', async () => {
+			fetchJob.handle.mockResolvedValue({
+				...streamedResponse(Readable.from([])),
+				pipeBody: () => Promise.reject(new UpstreamBodyError('Upstream body broke off: aborted')),
+			})
 
 			const fetching = fetcher.fetchToTempFile(requestFor('acme'), 'id', '/tmp/id.rst')
-			upstream.write(pngBytes(2048))
-			upstream.destroy(new Error('socket hang up'))
 
-			await expect(fetching).rejects.toBeInstanceOf(UnableToStoreFetchedResourceException)
+			await expect(fetching).rejects.toMatchObject({ upstreamStatus: null })
 			expect(mockUnlink).toHaveBeenCalledWith('/tmp/id.rst')
 		})
 

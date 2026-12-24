@@ -567,8 +567,8 @@ describe('renditionGeneratorService', () => {
 			expect(after.pending).toBe(1)
 		})
 
-		it('leaves an upload whose original is missing alone for the long while', async () => {
-			operation.execute.mockRejectedValue(new UnableToFetchResourceException('http://backend/a.png', 404))
+		it.each([404, 302])('leaves an upload the source answers %i for alone for the long while', async (status) => {
+			operation.execute.mockRejectedValue(new UnableToFetchResourceException('http://backend/a.png', status))
 			const service = build()
 
 			await service.runCycle()

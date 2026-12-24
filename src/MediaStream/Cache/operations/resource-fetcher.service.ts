@@ -11,7 +11,7 @@ import { Injectable } from '@nestjs/common'
 import UnableToFetchResourceException from '#microservice/API/exceptions/unable-to-fetch-resource.exception'
 import UnableToStoreFetchedResourceException from '#microservice/API/exceptions/unable-to-store-fetched-resource.exception'
 import { MAX_FILE_SIZES } from '#microservice/common/constants/image-limits.constant'
-import { UnsupportedSourceFormatError, UpstreamBodyTimeoutError, UpstreamResourceTooLargeError } from '#microservice/common/errors/media-stream.errors'
+import { UnsupportedSourceFormatError, UpstreamBodyError, UpstreamResourceTooLargeError } from '#microservice/common/errors/media-stream.errors'
 import { errorMessage } from '#microservice/common/utils/error-message.util'
 import { ConfigService } from '#microservice/Config/config.service'
 import { currentImageRequest } from '#microservice/Correlation/utils/image-request-log.util'
@@ -182,7 +182,7 @@ export class ResourceFetcher {
 		// An answer that is neither refused nor readable: a redirect, which is not followed.
 		if (!('pipeBody' in response)) {
 			CorrelatedLogger.error(`Upstream response for ${request.resourceTarget} carries no streamable body`, undefined, ResourceFetcher.name)
-			throw new UnableToStoreFetchedResourceException(request.resourceTarget)
+			throw new UnableToFetchResourceException(request.resourceTarget, response.status)
 		}
 
 		// An unparsable Content-Length is treated as absent; the streamed count still applies.
@@ -213,7 +213,7 @@ export class ResourceFetcher {
 			if (error instanceof UpstreamResourceTooLargeError || error instanceof UnsupportedSourceFormatError) {
 				throw error
 			}
-			if (error instanceof UpstreamBodyTimeoutError) {
+			if (error instanceof UpstreamBodyError) {
 				if (log) {
 					log.inputBytes = guard.bytes
 				}

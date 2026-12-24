@@ -148,10 +148,17 @@ export class UpstreamResourceTooLargeError extends MediaStreamError {
 	}
 }
 
-/** The upstream sent its headers and did not finish the body within `http.bodyTimeout`. */
-export class UpstreamBodyTimeoutError extends MediaStreamError {
+/** The upstream sent its headers and the body did not arrive whole. */
+export class UpstreamBodyError extends MediaStreamError {
+	constructor(message: string, code: string = 'UPSTREAM_BODY_BROKEN', context: Metadata = {}) {
+		super(message, HttpStatus.BAD_GATEWAY, code, context)
+	}
+}
+
+/** The body did not finish within `http.bodyTimeout`. */
+export class UpstreamBodyTimeoutError extends UpstreamBodyError {
 	constructor(timeoutMs: number) {
-		super(`Upstream body did not finish within ${timeoutMs}ms`, HttpStatus.BAD_GATEWAY, 'UPSTREAM_BODY_TIMEOUT', { timeoutMs })
+		super(`Upstream body did not finish within ${timeoutMs}ms`, 'UPSTREAM_BODY_TIMEOUT', { timeoutMs })
 	}
 }
 

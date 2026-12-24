@@ -82,7 +82,7 @@ type RenditionOutcome = UploadOutcome | 'unstored' | 'unknown'
 
 /** Whether the same upload may render on a later try: the fetch or the disk failed, not the image. */
 function mayPass(error: unknown): boolean {
-	return (error instanceof UnableToFetchResourceException && !error.missing)
+	return (error instanceof UnableToFetchResourceException && error.passing)
 		|| error instanceof UnableToStoreFetchedResourceException
 		|| error instanceof CircuitBreakerOpenError
 }

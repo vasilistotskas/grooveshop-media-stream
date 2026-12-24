@@ -7,7 +7,7 @@ export interface StreamedResponse extends AxiosResponse<Readable> {
 	 * Pipe the body through `through` into `into` within `http.bodyTimeout`. The circuit
 	 * breaker learns the request's outcome from how this ends, and holds a
 	 * half-open trial until then: it must be called.
-	 * @throws UpstreamBodyTimeoutError when the body does not finish in time
+	 * @throws UpstreamBodyError when the upstream breaks it off (UpstreamBodyTimeoutError: not in time)
 	 */
 	pipeBody: (through: NodeJS.ReadWriteStream, into: NodeJS.WritableStream) => Promise<void>
 }
