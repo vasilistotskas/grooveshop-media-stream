@@ -1,3 +1,9 @@
+## [3.16.4](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.16.3...v3.16.4) (2026-12-24)
+
+### Bug Fixes
+
+* **http:** a streamed request is judged when its body ends ([#126](https://github.com/vasilistotskas/grooveshop-media-stream/issues/126)) ([a2aaa79](https://github.com/vasilistotskas/grooveshop-media-stream/commit/a2aaa79a9fff105a15dcd14eaad6944085df4d55))
+
 ## [3.16.3](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.16.2...v3.16.3) (2026-12-24)
 
 ### Bug Fixes
