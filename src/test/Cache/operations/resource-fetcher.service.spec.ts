@@ -17,6 +17,7 @@ import { requestContextStorage } from '#microservice/Correlation/async-local-sto
 import FetchResourceResponseJob from '#microservice/Processing/jobs/fetch-resource-response.job'
 import { ResourceValidationService } from '#microservice/Validation/services/resource-validation.service'
 import { createConfigServiceMock } from '../../helpers/config-service.mock.js'
+import { streamedResponse } from '../../helpers/streamed-response.mock.js'
 
 vi.mock('node:fs', async importOriginal => ({
 	...(await importOriginal<typeof import('node:fs')>()),
@@ -45,16 +46,6 @@ function requestFor(tenantSchema: string, resourceTarget = 'https://example.com/
 		resizeOptions: new ResizeOptions(),
 		tenantSchema,
 	})
-}
-
-function okResponse(data: unknown, headers: Record<string, string> = {}): any {
-	return {
-		status: 200,
-		statusText: 'OK',
-		headers,
-		data,
-		config: {},
-	}
 }
 
 const MB = 1024 * 1024
@@ -154,7 +145,7 @@ describe('resourceFetcher', () => {
 	describe('storing the body', () => {
 		it('pipes the upstream body into a write stream on the temp path and reports the sniffed format and size', async () => {
 			const body = pngBytes(2048)
-			fetchJob.handle.mockResolvedValue(okResponse(Readable.from([
+			fetchJob.handle.mockResolvedValue(streamedResponse(Readable.from([
 				body.subarray(0, 100),
 				body.subarray(100),
 			]), {
@@ -171,14 +162,14 @@ describe('resourceFetcher', () => {
 
 		it('passes a body shorter than the sniff window through once it ends', async () => {
 			const body = pngBytes(64)
-			fetchJob.handle.mockResolvedValue(okResponse(Readable.from([body])))
+			fetchJob.handle.mockResolvedValue(streamedResponse(Readable.from([body])))
 
 			await expect(fetcher.fetchToTempFile(requestFor('acme'), 'id', '/tmp/id.rst')).resolves.toEqual({ format: 'png', bytes: 64 })
 			expect(Buffer.concat(sink.chunks).equals(body)).toBe(true)
 		})
 
-		it('rejects a response without a streamable body before opening the temp file', async () => {
-			fetchJob.handle.mockResolvedValue(okResponse(null))
+		it('rejects a redirect, which has no body to read, before opening the temp file', async () => {
+			fetchJob.handle.mockResolvedValue({ status: 302, headers: {}, data: null } as any)
 
 			await expect(fetcher.fetchToTempFile(requestFor('acme'), 'id', '/tmp/id.rst')).rejects.toBeInstanceOf(UnableToStoreFetchedResourceException)
 			expect(mockCreateWriteStream).not.toHaveBeenCalled()
@@ -186,7 +177,7 @@ describe('resourceFetcher', () => {
 
 		it('removes the partial temp file and throws UnableToStoreFetchedResourceException when the upstream stream errors', async () => {
 			const upstream = new PassThrough()
-			fetchJob.handle.mockResolvedValue(okResponse(upstream))
+			fetchJob.handle.mockResolvedValue(streamedResponse(upstream))
 
 			const fetching = fetcher.fetchToTempFile(requestFor('acme'), 'id', '/tmp/id.rst')
 			upstream.write(pngBytes(2048))
@@ -202,7 +193,7 @@ describe('resourceFetcher', () => {
 					callback(Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }))
 				},
 			}) as any)
-			fetchJob.handle.mockResolvedValue(okResponse(Readable.from([
+			fetchJob.handle.mockResolvedValue(streamedResponse(Readable.from([
 				pngBytes(64),
 			])))
 
@@ -233,7 +224,7 @@ describe('resourceFetcher', () => {
 			const upstream = Readable.from(body.length > 0
 				? [body]
 				: [])
-			fetchJob.handle.mockResolvedValue(okResponse(upstream))
+			fetchJob.handle.mockResolvedValue(streamedResponse(upstream))
 
 			await expect(fetcher.fetchToTempFile(requestFor('acme'), 'id', '/tmp/id.rst')).rejects.toBeInstanceOf(UnsupportedSourceFormatError)
 			expect(sink.chunks).toHaveLength(0)
@@ -244,7 +235,7 @@ describe('resourceFetcher', () => {
 	describe('size limits follow the sniffed format, not the URL extension', () => {
 		it('gives an SVG saved as .png the SVG limit on its declared Content-Length, after reading only the sniff window', async () => {
 			const upstream = new PassThrough()
-			fetchJob.handle.mockResolvedValue(okResponse(upstream, {
+			fetchJob.handle.mockResolvedValue(streamedResponse(upstream, {
 				'content-length': String(2 * MB),
 			}))
 
@@ -263,7 +254,7 @@ describe('resourceFetcher', () => {
 		// pipeline() destroys every stream, so the upstream socket is not left dangling.
 		it('gives an SVG saved as .png without Content-Length the SVG limit while streaming', async () => {
 			const upstream = new PassThrough()
-			fetchJob.handle.mockResolvedValue(okResponse(upstream))
+			fetchJob.handle.mockResolvedValue(streamedResponse(upstream))
 
 			const fetching = fetcher.fetchToTempFile(requestFor('acme', 'https://example.com/disguised.png'), 'huge-id', '/tmp/huge.rst')
 			upstream.write(svgBytes(MB + 1))
@@ -277,7 +268,7 @@ describe('resourceFetcher', () => {
 
 		it('gives a PNG saved as .svg the PNG limit', async () => {
 			const body = pngBytes(2 * MB)
-			fetchJob.handle.mockResolvedValue(okResponse(Readable.from([body]), {
+			fetchJob.handle.mockResolvedValue(streamedResponse(Readable.from([body]), {
 				'content-length': String(body.length),
 			}))
 
@@ -287,12 +278,12 @@ describe('resourceFetcher', () => {
 
 		it('accepts a real PNG under its limit and rejects one over it', async () => {
 			mockCreateWriteStream.mockImplementation(() => memorySink() as any)
-			fetchJob.handle.mockResolvedValueOnce(okResponse(Readable.from([
+			fetchJob.handle.mockResolvedValueOnce(streamedResponse(Readable.from([
 				pngBytes(4096),
 			]), { 'content-length': '4096' }))
 			await expect(fetcher.fetchToTempFile(requestFor('acme', 'https://example.com/real.png'), 'id', '/tmp/id.rst')).resolves.toEqual({ format: 'png', bytes: 4096 })
 
-			fetchJob.handle.mockResolvedValueOnce(okResponse(Readable.from([
+			fetchJob.handle.mockResolvedValueOnce(streamedResponse(Readable.from([
 				pngBytes(4096),
 			]), {
 				'content-length': String(MAX_FILE_SIZES.png + 1),
@@ -301,7 +292,7 @@ describe('resourceFetcher', () => {
 		})
 
 		it('treats an unparsable Content-Length as absent', async () => {
-			fetchJob.handle.mockResolvedValue(okResponse(Readable.from([
+			fetchJob.handle.mockResolvedValue(streamedResponse(Readable.from([
 				pngBytes(64),
 			]), { 'content-length': 'lots' }))
 
@@ -312,7 +303,7 @@ describe('resourceFetcher', () => {
 	describe('request log', () => {
 		it('records the sniffed format and the bytes actually stored', async () => {
 			const log = logRecord()
-			fetchJob.handle.mockResolvedValue(okResponse(Readable.from([
+			fetchJob.handle.mockResolvedValue(streamedResponse(Readable.from([
 				pngBytes(4096),
 			]), { 'content-length': '4096' }))
 
@@ -323,7 +314,7 @@ describe('resourceFetcher', () => {
 
 		it('records the declared size of a source refused on it', async () => {
 			const log = logRecord()
-			fetchJob.handle.mockResolvedValue(okResponse(Readable.from([
+			fetchJob.handle.mockResolvedValue(streamedResponse(Readable.from([
 				svgBytes(2048),
 			]), {
 				'content-length': String(3 * MB),
@@ -336,7 +327,7 @@ describe('resourceFetcher', () => {
 
 		it('records the streamed count of a source that outgrew its limit', async () => {
 			const log = logRecord()
-			fetchJob.handle.mockResolvedValue(okResponse(Readable.from([
+			fetchJob.handle.mockResolvedValue(streamedResponse(Readable.from([
 				svgBytes(MB + 10),
 			])))
 
@@ -369,7 +360,7 @@ describe('resourceFetcher', () => {
 
 		it('retries once the negative entry is older than the TTL', async () => {
 			cacheStore.set('image:acme:negative:shared-id', { status: 404, timestamp: Date.now() - 300 * 1000 - 1 })
-			fetchJob.handle.mockResolvedValue(okResponse(Readable.from([
+			fetchJob.handle.mockResolvedValue(streamedResponse(Readable.from([
 				pngBytes(64),
 			])))
 
@@ -382,7 +373,7 @@ describe('resourceFetcher', () => {
 			fetchJob.handle.mockResolvedValueOnce({ status: 404, headers: {}, data: null } as any)
 			await expect(fetcher.fetchToTempFile(requestFor('acme'), 'shared-id', '/tmp/id.rst')).rejects.toThrow()
 
-			fetchJob.handle.mockResolvedValueOnce(okResponse(Readable.from([
+			fetchJob.handle.mockResolvedValueOnce(streamedResponse(Readable.from([
 				pngBytes(64),
 			])))
 			await fetcher.fetchToTempFile(requestFor('beta'), 'shared-id', '/tmp/id.rst')

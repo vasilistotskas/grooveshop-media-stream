@@ -1,6 +1,7 @@
 import type { MockedObject } from 'vitest'
 import type { OperationContext } from '#microservice/Cache/operations/cache-image-resource.operation'
 import type { ProcessedImage } from '#microservice/Cache/operations/image-format-processor.service'
+import type { StreamedResponse } from '#microservice/HTTP/interfaces/streamed-response.interface'
 import { Buffer } from 'node:buffer'
 import { createWriteStream } from 'node:fs'
 import * as fs from 'node:fs/promises'
@@ -34,6 +35,7 @@ import WebpImageManipulationJob from '#microservice/Processing/jobs/webp-image-m
 import { ProcessingAdmissionService } from '#microservice/Processing/services/processing-admission.service'
 import { ResourceValidationService } from '#microservice/Validation/services/resource-validation.service'
 import { createConfigServiceMock } from '../../helpers/config-service.mock.js'
+import { streamedResponse } from '../../helpers/streamed-response.mock.js'
 
 vi.mock('node:fs', async importOriginal => ({
 	...(await importOriginal<typeof import('node:fs')>()),
@@ -75,14 +77,8 @@ const PNG_BYTES = Buffer.concat([
 	Buffer.from('mock-image-data'),
 ])
 
-function streamResponse(body: Buffer = PNG_BYTES): any {
-	return {
-		status: 200,
-		statusText: 'OK',
-		headers: { 'content-type': 'image/jpeg' },
-		data: Readable.from([body]),
-		config: { url: 'https://example.com/image.jpg', method: 'GET' },
-	}
+function streamResponse(body: Buffer = PNG_BYTES): StreamedResponse {
+	return streamedResponse(Readable.from([body]), { 'content-type': 'image/jpeg' })
 }
 
 describe('cacheImageResourceOperation', () => {

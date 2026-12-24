@@ -3,16 +3,18 @@ import type { AxiosRequestConfig, AxiosResponse } from 'axios'
 import type { Observable } from 'rxjs'
 import type { HttpConfig } from '#microservice/Config/interfaces/app-config.interface'
 import type { HttpClientStats } from '../interfaces/http-client.interface.js'
+import type { StreamedResponse } from '../interfaces/streamed-response.interface.js'
 import type { CircuitBreakerPersistedState } from '../utils/circuit-breaker.js'
 import { Agent as HttpAgent } from 'node:http'
 import { Agent as HttpsAgent } from 'node:https'
 import { performance } from 'node:perf_hooks'
 import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { HttpService } from '@nestjs/axios'
 import { Injectable } from '@nestjs/common'
 import { lastValueFrom, retry, tap, throwError, timer } from 'rxjs'
 import { RedisCacheService } from '#microservice/Cache/services/redis-cache.service'
-import { CircuitBreakerOpenError } from '#microservice/common/errors/media-stream.errors'
+import { CircuitBreakerOpenError, MediaStreamError, UpstreamBodyTimeoutError } from '#microservice/common/errors/media-stream.errors'
 import { errorMessage } from '#microservice/common/utils/error-message.util'
 import { isThirdPartyImageUrl } from '#microservice/common/utils/third-party-image-host.util'
 import { ConfigService } from '#microservice/Config/config.service'
@@ -30,6 +32,21 @@ const RETRYABLE_ERRNO_CODES = new Set([
 	'ENOTFOUND',
 ])
 const RETRYABLE_STATUSES = new Set([408, 429, 500, 502, 503, 504])
+
+/** What a request says about the upstream; `neither` when it ended for a reason of our own. */
+type Outcome = 'success' | 'failure' | 'neither'
+
+/** An answered request, and the one report of how it ended. */
+interface Answered<T> {
+	response: AxiosResponse<T>
+	settle: (outcome: Outcome) => void
+}
+
+/** A refusal of what was read, or a file that could not be written: ours, not the upstream's. */
+function isOwnFault(error: unknown): boolean {
+	const syscall = (error as NodeJS.ErrnoException | null)?.syscall
+	return error instanceof MediaStreamError || syscall === 'open' || syscall === 'write'
+}
 
 interface HttpErrorLike {
 	code?: string
@@ -59,6 +76,7 @@ export class HttpClientService implements OnModuleInit, OnModuleDestroy {
 	private readonly retryDelay: number
 	private readonly maxRetryDelay: number
 	private readonly timeout: number
+	private readonly bodyTimeout: number
 	private readonly circuitBreakerEnabled: boolean
 
 	constructor(
@@ -71,6 +89,7 @@ export class HttpClientService implements OnModuleInit, OnModuleDestroy {
 		this.retryDelay = http.retryDelay
 		this.maxRetryDelay = http.maxRetryDelay
 		this.timeout = http.timeout
+		this.bodyTimeout = http.bodyTimeout
 		this.circuitBreakerEnabled = http.circuitBreaker.enabled
 
 		this.circuitBreaker = new CircuitBreaker({
@@ -107,11 +126,24 @@ export class HttpClientService implements OnModuleInit, OnModuleDestroy {
 	}
 
 	async get<T = unknown>(url: string, config?: AxiosRequestConfig): Promise<AxiosResponse<T>> {
-		return this.executeRequest(url, () => this.httpService.get<T>(url, this.prepareConfig(config)))
+		return this.settledOnAnswer(await this.executeRequest(url, () => this.httpService.get<T>(url, this.prepareConfig(config))))
 	}
 
 	async request<T = unknown>(config: AxiosRequestConfig): Promise<AxiosResponse<T>> {
-		return this.executeRequest(config.url, () => this.httpService.request<T>(this.prepareConfig(config)))
+		return this.settledOnAnswer(await this.executeRequest(config.url, () => this.httpService.request<T>(this.prepareConfig(config))))
+	}
+
+	/**
+	 * A request whose body the caller reads. Headers alone say nothing about an
+	 * upstream that then goes silent, so the breaker hears of it from
+	 * `pipeBody`.
+	 */
+	async stream(config: AxiosRequestConfig): Promise<StreamedResponse> {
+		const { response, settle } = await this.executeRequest(config.url, () => this.httpService.request<Readable>(this.prepareConfig({ ...config, responseType: 'stream' })))
+		return {
+			...response,
+			pipeBody: (through, into) => this.pipeBody(response.data, through, into, settle),
+		}
 	}
 
 	getStats(): HttpClientStats {
@@ -127,6 +159,35 @@ export class HttpClientService implements OnModuleInit, OnModuleDestroy {
 
 	resetCircuitBreaker(): void {
 		this.circuitBreaker.reset()
+	}
+
+	private settledOnAnswer<T>({ response, settle }: Answered<T>): AxiosResponse<T> {
+		settle('success')
+		return response
+	}
+
+	private async pipeBody(body: Readable, through: NodeJS.ReadWriteStream, into: NodeJS.WritableStream, settle: Answered<unknown>['settle']): Promise<void> {
+		// `http.timeout` no longer applies once the headers are in. A limit on
+		// the whole body, not an idle one, also ends a source that sends a byte
+		// now and then.
+		const signal = AbortSignal.timeout(this.bodyTimeout)
+		let outcome: Outcome = 'success'
+		try {
+			await pipeline(body, through, into, { signal })
+		}
+		catch (error: unknown) {
+			if (signal.aborted) {
+				outcome = 'failure'
+				throw new UpstreamBodyTimeoutError(this.bodyTimeout)
+			}
+			outcome = isOwnFault(error)
+				? 'neither'
+				: 'failure'
+			throw error
+		}
+		finally {
+			settle(outcome)
+		}
 	}
 
 	private async persistCircuitBreakerState(state: CircuitBreakerPersistedState): Promise<void> {
@@ -157,7 +218,7 @@ export class HttpClientService implements OnModuleInit, OnModuleDestroy {
 	 * outage of the backend says nothing about that host.
 	 * @throws CircuitBreakerOpenError when the breaker rejects the attempt (no request is made).
 	 */
-	private async executeRequest<T>(url: string | undefined, requestFn: () => Observable<AxiosResponse<T>>): Promise<AxiosResponse<T>> {
+	private async executeRequest<T>(url: string | undefined, requestFn: () => Observable<AxiosResponse<T>>): Promise<Answered<T>> {
 		const guarded = this.circuitBreakerEnabled && !isThirdPartyImageUrl(url)
 
 		// Tracks whether THIS call claimed the HALF_OPEN canary slot (i.e. it
@@ -171,6 +232,23 @@ export class HttpClientService implements OnModuleInit, OnModuleDestroy {
 				throw new CircuitBreakerOpenError()
 			}
 			isHalfOpenTrial = this.circuitBreaker.getState() === CircuitState.HALF_OPEN
+		}
+
+		const settle = (outcome: Outcome): void => {
+			if (guarded && outcome === 'success') {
+				this.circuitBreaker.recordSuccess()
+			}
+			else if (guarded && outcome === 'failure') {
+				this.circuitBreaker.recordFailure()
+			}
+			// Safety net: recordSuccess()/recordFailure() above already release
+			// the HALF_OPEN claim as part of reset()/trip(), but only when they
+			// are actually invoked. An outcome that does not count (a normal
+			// 404, a refused source) would otherwise leave the canary slot
+			// claimed forever and deadlock recovery.
+			if (isHalfOpenTrial) {
+				this.circuitBreaker.releaseHalfOpenTrial()
+			}
 		}
 
 		const startTime = performance.now()
@@ -211,9 +289,7 @@ export class HttpClientService implements OnModuleInit, OnModuleDestroy {
 							// result with its own 5-minute negative cache, not a
 							// sign the upstream is unwell.
 							const upstreamFailure = this.isUpstreamFailure(error)
-							if (guarded && upstreamFailure) {
-								this.circuitBreaker.recordFailure()
-							}
+							settle(upstreamFailure ? 'failure' : 'neither')
 							// Same rule for the log: a 4xx is an answer, which the
 							// caller logs at the level it deserves (a missing image
 							// is a WARN in FetchResourceResponseJob).
@@ -228,9 +304,6 @@ export class HttpClientService implements OnModuleInit, OnModuleDestroy {
 						},
 						next: (response: AxiosResponse<T>) => {
 							this.stats.successfulRequests++
-							if (guarded) {
-								this.circuitBreaker.recordSuccess()
-							}
 							CorrelatedLogger.debug(`HTTP request succeeded: ${response.config?.method?.toUpperCase()} ${response.config?.url} ${response.status}`, HttpClientService.name)
 						},
 					}),
@@ -242,19 +315,10 @@ export class HttpClientService implements OnModuleInit, OnModuleDestroy {
 				? responseTime
 				: this.stats.averageResponseTime * (1 - EMA_ALPHA) + responseTime * EMA_ALPHA
 
-			return response
+			return { response, settle }
 		}
 		finally {
 			this.stats.activeRequests--
-			// Safety net: recordSuccess()/recordFailure() above already release
-			// the HALF_OPEN claim as part of reset()/trip(), but only when they
-			// are actually invoked — the tap(error) handler skips recordFailure()
-			// for outcomes isUpstreamFailure() doesn't count (e.g. a normal
-			// 404). Without this, that outcome would leave the canary slot
-			// claimed forever and deadlock recovery.
-			if (isHalfOpenTrial) {
-				this.circuitBreaker.releaseHalfOpenTrial()
-			}
 		}
 	}
 

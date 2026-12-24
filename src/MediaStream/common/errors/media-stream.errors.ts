@@ -148,6 +148,13 @@ export class UpstreamResourceTooLargeError extends MediaStreamError {
 	}
 }
 
+/** The upstream sent its headers and did not finish the body within `http.bodyTimeout`. */
+export class UpstreamBodyTimeoutError extends MediaStreamError {
+	constructor(timeoutMs: number) {
+		super(`Upstream body did not finish within ${timeoutMs}ms`, HttpStatus.BAD_GATEWAY, 'UPSTREAM_BODY_TIMEOUT', { timeoutMs })
+	}
+}
+
 /**
  * The upstream bytes are not an image format the pipeline accepts (sniffed
  * from the content, whatever the URL extension says), or an SVG document

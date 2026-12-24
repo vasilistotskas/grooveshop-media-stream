@@ -131,7 +131,7 @@ its own list, so two replicas each write it once):
 {"level":"warn","message":"Rendition of acme/products/photo.jpg at 1200x630 avif not generated, left alone for 6 h: Declared Content-Length 9263001 bytes exceeds the jpeg limit",
  "context":"RenditionGeneratorService","schema":"acme","upload":"products/photo.jpg",
  "width":1200,"height":630,"fit":"cover","position":"entropy","format":"avif","quality":55,
- "error_class":"UpstreamResourceTooLargeError","error":"Declared Content-Length 9263001 bytes exceeds the jpeg limit","retry_in_hours":6}
+ "error_class":"UpstreamResourceTooLargeError","error":"Declared Content-Length 9263001 bytes exceeds the jpeg limit","retry_in_minutes":360}
 ```
 
 `upload` is the path under the tenant's `uploads/`; the rendition is the one

@@ -1,13 +1,15 @@
 import type { AxiosResponse } from 'axios'
+import type { Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { createServer } from 'node:http'
+import { PassThrough, Writable } from 'node:stream'
 import { HttpService, HttpModule as NestHttpModule } from '@nestjs/axios'
 import { Test, TestingModule } from '@nestjs/testing'
 import { AxiosError } from 'axios'
 import { Observable, of, throwError } from 'rxjs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RedisCacheService } from '#microservice/Cache/services/redis-cache.service'
-import { CircuitBreakerOpenError } from '#microservice/common/errors/media-stream.errors'
+import { CircuitBreakerOpenError, UnsupportedSourceFormatError, UpstreamBodyTimeoutError } from '#microservice/common/errors/media-stream.errors'
 import { ConfigService } from '#microservice/Config/config.service'
 import { CorrelatedLogger } from '#microservice/Correlation/utils/logger.util'
 import { HttpClientService } from '#microservice/HTTP/services/http-client.service'
@@ -100,6 +102,125 @@ describe('httpClientService', () => {
 				server.closeAllConnections()
 				server.close()
 			}
+		})
+	})
+
+	describe('a streamed body and the circuit breaker', () => {
+		const RESET_MS = 100
+		let server: Server
+		let client: HttpClientService
+		let close: () => Promise<void>
+		let url: (path: string) => string
+
+		beforeEach(async () => {
+			server = createServer((request, response) => {
+				response.writeHead(200)
+				if (request.url === '/whole') {
+					response.end('a whole body')
+					return
+				}
+				response.write('a start')
+				if (request.url === '/cut') {
+					setImmediate(() => response.destroy())
+				}
+			})
+			await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+			url = path => `http://127.0.0.1:${(server.address() as AddressInfo).port}/${path}`
+			const module = await Test.createTestingModule({
+				imports: [NestHttpModule],
+				providers: [
+					HttpClientService,
+					{
+						provide: ConfigService,
+						useValue: createConfigServiceMock({
+							'http.bodyTimeout': 100,
+							'http.circuitBreaker.failureThreshold': 50,
+							'http.circuitBreaker.minimumRequests': 2,
+							'http.circuitBreaker.resetTimeout': RESET_MS,
+						}),
+					},
+					{ provide: RedisCacheService, useValue: mockRedisCacheService },
+				],
+			}).compile()
+			client = module.get(HttpClientService)
+			close = () => module.close()
+		})
+
+		afterEach(async () => {
+			await close()
+			server.closeAllConnections()
+			server.close()
+		})
+
+		const sink = () => new Writable({
+			write: (_chunk, _encoding, callback) => callback(),
+		})
+		const read = async (path: string, into: Writable = sink()) =>
+			(await client.stream({
+				url: url(path),
+			})).pipeBody(new PassThrough(), into)
+
+		it.each([
+			['stall', UpstreamBodyTimeoutError],
+			['cut', Error],
+		])('opens on bodies that %s after their headers', async (path, error) => {
+			await expect(read(path)).rejects.toBeInstanceOf(error)
+			await expect(read(path)).rejects.toBeInstanceOf(error)
+
+			await expect(client.stream({
+				url: url('whole'),
+			})).rejects.toBeInstanceOf(CircuitBreakerOpenError)
+		})
+
+		it.each([
+			[
+				'a refusal of what was read',
+				new UnsupportedSourceFormatError(),
+			],
+			[
+				'a file that cannot be written',
+				Object.assign(new Error('no space'), { syscall: 'write' }),
+			],
+		])('counts %s neither way', async (_cause, error) => {
+			const refusing = () => new Writable({
+				write: (_chunk, _encoding, callback) => callback(error),
+			})
+
+			await expect(read('whole', refusing())).rejects.toBe(error)
+			await expect(read('whole', refusing())).rejects.toBe(error)
+			await expect(read('stall')).rejects.toBeInstanceOf(UpstreamBodyTimeoutError)
+
+			// One failure of one counted request: below the minimum, so still closed.
+			await expect(read('whole')).resolves.toBeUndefined()
+		})
+
+		it('holds the half-open trial until its body ends, and reopens when it stalls', async () => {
+			await expect(read('stall')).rejects.toBeInstanceOf(UpstreamBodyTimeoutError)
+			await expect(read('stall')).rejects.toBeInstanceOf(UpstreamBodyTimeoutError)
+			await new Promise(resolve => setTimeout(resolve, RESET_MS + 20))
+
+			const trial = await client.stream({
+				url: url('stall'),
+			})
+			await expect(client.stream({
+				url: url('whole'),
+			})).rejects.toBeInstanceOf(CircuitBreakerOpenError)
+			await expect(trial.pipeBody(new PassThrough(), sink())).rejects.toBeInstanceOf(UpstreamBodyTimeoutError)
+
+			await expect(client.stream({
+				url: url('whole'),
+			})).rejects.toBeInstanceOf(CircuitBreakerOpenError)
+		})
+
+		it('closes after a half-open trial whose body arrives whole', async () => {
+			await expect(read('stall')).rejects.toBeInstanceOf(UpstreamBodyTimeoutError)
+			await expect(read('stall')).rejects.toBeInstanceOf(UpstreamBodyTimeoutError)
+			await new Promise(resolve => setTimeout(resolve, RESET_MS + 20))
+
+			await read('whole')
+
+			await expect(read('whole')).resolves.toBeUndefined()
+			expect(client.getStats().circuitBreakerState).toBe('closed')
 		})
 	})
 
