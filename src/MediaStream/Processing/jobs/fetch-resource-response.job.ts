@@ -1,5 +1,4 @@
 import type { AxiosResponse } from 'axios'
-import type CacheImageRequest from '#microservice/API/dto/cache-image-request.dto'
 import type { StreamedResponse } from '#microservice/HTTP/interfaces/streamed-response.interface'
 import { Injectable } from '@nestjs/common'
 import { isAxiosError } from 'axios'
@@ -17,10 +16,10 @@ export default class FetchResourceResponseJob {
 	constructor(private readonly httpClientService: HttpClientService) {}
 
 	/** The answer with its body to read, or the upstream's refusal without one. */
-	async handle(request: CacheImageRequest): Promise<StreamedResponse | AxiosResponse<null>> {
+	async handle(resourceTarget: string): Promise<StreamedResponse | AxiosResponse<null>> {
 		try {
 			return await this.httpClientService.stream({
-				url: request.resourceTarget,
+				url: resourceTarget,
 				method: 'GET',
 			})
 		}
@@ -31,7 +30,7 @@ export default class FetchResourceResponseJob {
 				// see a 502 instead of an opaque 500.
 				if (!error.response) {
 					CorrelatedLogger.error(`Network error fetching resource: ${error.message}`, error.stack, FetchResourceResponseJob.name)
-					throw new UnableToFetchResourceException(request.resourceTarget, null)
+					throw new UnableToFetchResourceException(resourceTarget, null)
 				}
 
 				// HTTP error responses (4xx/5xx from upstream): return a shaped object
@@ -41,7 +40,7 @@ export default class FetchResourceResponseJob {
 				// Named fields only: the error also carries the request config, with
 				// its headers and both connection pools, and serialising it throws on
 				// a BigInt.
-				const detail = `Upstream returned ${error.response.status} for ${request.resourceTarget} (GET, ${error.code}): ${error.message}`
+				const detail = `Upstream returned ${error.response.status} for ${resourceTarget} (GET, ${error.code}): ${error.message}`
 				if (error.response.status >= 500) {
 					CorrelatedLogger.error(detail, undefined, FetchResourceResponseJob.name)
 				}

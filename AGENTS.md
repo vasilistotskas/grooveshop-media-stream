@@ -92,7 +92,7 @@ See [docs/caching.md](docs/caching.md) for the full flush protocol, response sha
 
 ### Image Sources
 
-Defined in `src/MediaStream/API/config/image-sources.config.ts`. Each source maps a route pattern to an upstream URL pattern (`{baseUrl}` = `backend.url`). Route params: imagePath/image/videoId, width, height, fit, position, background, trimThreshold, quality, format — every segment is mandatory. `YOUTUBE_POSTER` fetches from YouTube's image host so that a store's visitor contacts nobody but the store until they press play. That host is in `THIRD_PARTY_IMAGE_HOSTS`: allowed by code, and outside the backend's circuit breaker, so a YouTube outage costs posters and nothing else.
+Defined in `src/MediaStream/API/config/image-sources.config.ts`. Each source maps a route pattern to an upstream URL pattern (`{baseUrl}` = `backend.url`). Route params: imagePath/image/videoId, width, height, fit, position, background, trimThreshold, quality, format — every segment is mandatory. `YOUTUBE_POSTER` fetches from YouTube's image host so that a store's visitor contacts nobody but the store until they press play. The size asked for picks the picture (`common/utils/youtube-poster.util.ts`): `oardefault`, the video's own shape, for a portrait frame, else `maxresdefault`; on a 404, and only then, the next one down to `hqdefault`. That host is in `THIRD_PARTY_IMAGE_HOSTS`: allowed by code, and outside the backend's circuit breaker, so a YouTube outage costs posters and nothing else.
 
 ### Multi-Layer Cache
 

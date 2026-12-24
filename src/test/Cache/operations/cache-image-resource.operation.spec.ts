@@ -350,7 +350,7 @@ describe('cacheImageResourceOperation', () => {
 		it('fetches, processes, persists and returns the processed image', async () => {
 			const result = await operation.execute(ctx)
 
-			expect(fetchJob.handle).toHaveBeenCalledWith(request)
+			expect(fetchJob.handle).toHaveBeenCalledWith(request.resourceTarget)
 			expect(mockCreateWriteStream).toHaveBeenCalledWith(operation.getResourceTempPath(ctx))
 			expect(webpJob.handle).toHaveBeenCalledWith(operation.getResourceTempPath(ctx), request.resizeOptions)
 			expect(result.data).toBe(processedBuffer)

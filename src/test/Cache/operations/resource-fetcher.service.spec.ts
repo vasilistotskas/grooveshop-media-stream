@@ -337,6 +337,60 @@ describe('resourceFetcher', () => {
 		})
 	})
 
+	describe('a YouTube poster YouTube does not have in the best size', () => {
+		const VIDEO = 'https://i.ytimg.com/vi/jNQXAC9IVRw'
+		const missing = { status: 404, headers: {}, data: null } as any
+		const asked = () => fetchJob.handle.mock.calls.map(([url]) => url)
+
+		it.each([
+			[
+				'maxresdefault',
+				['sddefault', 'hqdefault'],
+			],
+			[
+				'oardefault',
+				['maxresdefault', 'sddefault', 'hqdefault'],
+			],
+		])('falls back from %s on each 404 and stores the first picture there is', async (best, smaller) => {
+			for (let attempt = 0; attempt < smaller.length; attempt++) {
+				fetchJob.handle.mockResolvedValueOnce(missing)
+			}
+			fetchJob.handle.mockResolvedValueOnce(streamedResponse(Readable.from([
+				pngBytes(2048),
+			])))
+
+			await expect(fetcher.fetchToTempFile(requestFor('public', `${VIDEO}/${best}.jpg`), 'id', '/tmp/id.rst')).resolves.toEqual({ format: 'png', bytes: 2048 })
+
+			expect(asked()).toEqual([best, ...smaller].map(name => `${VIDEO}/${name}.jpg`))
+			expect(cacheManager.set).not.toHaveBeenCalled()
+		})
+
+		it('records a video with no picture at all as missing, once', async () => {
+			fetchJob.handle.mockResolvedValue(missing)
+
+			await expect(fetcher.fetchToTempFile(requestFor('public', `${VIDEO}/maxresdefault.jpg`), 'id', '/tmp/id.rst')).rejects.toMatchObject({ upstreamStatus: 404 })
+
+			expect(asked()).toHaveLength(3)
+			expect(cacheManager.set).toHaveBeenCalledTimes(1)
+		})
+
+		it('does not settle for a smaller picture after a failure that may pass', async () => {
+			fetchJob.handle.mockResolvedValue({ status: 503, headers: {}, data: null } as any)
+
+			await expect(fetcher.fetchToTempFile(requestFor('public', `${VIDEO}/maxresdefault.jpg`), 'id', '/tmp/id.rst')).rejects.toMatchObject({ upstreamStatus: 503 })
+
+			expect(asked()).toEqual([`${VIDEO}/maxresdefault.jpg`])
+		})
+
+		it('asks once for a missing upload', async () => {
+			fetchJob.handle.mockResolvedValue(missing)
+
+			await expect(fetcher.fetchToTempFile(requestFor('acme'), 'id', '/tmp/id.rst')).rejects.toMatchObject({ upstreamStatus: 404 })
+
+			expect(asked()).toHaveLength(1)
+		})
+	})
+
 	describe('negative cache', () => {
 		it('records upstream failures under a tenant-namespaced key and rejects', async () => {
 			fetchJob.handle.mockResolvedValue({ status: 404, headers: {}, data: null } as any)

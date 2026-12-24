@@ -45,7 +45,7 @@ describe('fetchResourceResponseJob', () => {
 
 			httpClientService.stream.mockResolvedValue(mockResponse)
 
-			const result = await job.handle(request)
+			const result = await job.handle(request.resourceTarget)
 
 			expect(httpClientService.stream).toHaveBeenCalledWith({
 				url: request.resourceTarget,
@@ -76,7 +76,7 @@ describe('fetchResourceResponseJob', () => {
 
 			httpClientService.stream.mockRejectedValue(mockError)
 
-			const result = await job.handle(request)
+			const result = await job.handle(request.resourceTarget)
 
 			expect(result).toEqual({
 				status: 404,
@@ -101,10 +101,7 @@ describe('fetchResourceResponseJob', () => {
 				data: null,
 			} as any))
 
-			const result = await job.handle(new CacheImageRequest({
-				resourceTarget: 'http://example.com/image.jpg',
-				resizeOptions: new ResizeOptions(),
-			}))
+			const result = await job.handle('http://example.com/image.jpg')
 
 			expect(result.status).toBe(404)
 			expect(warn).toHaveBeenCalledWith(
@@ -132,10 +129,7 @@ describe('fetchResourceResponseJob', () => {
 				data: null,
 			} as any))
 
-			await job.handle(new CacheImageRequest({
-				resourceTarget: 'http://example.com/image.jpg',
-				resizeOptions: new ResizeOptions(),
-			}))
+			await job.handle('http://example.com/image.jpg')
 
 			expect(level === 'warn'
 				? warn

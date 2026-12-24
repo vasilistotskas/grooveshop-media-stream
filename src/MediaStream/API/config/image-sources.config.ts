@@ -9,7 +9,7 @@ export const IMAGE_SOURCES = {
 	// contacts nobody but the store until they press play.
 	YOUTUBE_POSTER: {
 		name: 'youtube_poster',
-		urlPattern: 'https://i.ytimg.com/vi/{videoId}/hqdefault.jpg',
+		urlPattern: 'https://i.ytimg.com/vi/{videoId}/{thumbnail}.jpg',
 		routePattern: 'youtube/:videoId/:width/:height/:fit/:position/:background/:trimThreshold/:quality.:format',
 		routeParams: [
 			'videoId',
