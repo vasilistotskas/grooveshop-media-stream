@@ -30,12 +30,43 @@ describe('urlBuilderService', () => {
 		expect(url).toBe('http://backend:8000/media/uploads/blog%2Fcover.jpg')
 	})
 
-	it('should build a YouTube poster\'s URL on YouTube\'s image host, not the backend', () => {
+	it.each([
+		[
+			'a portrait frame',
+			'405',
+			'720',
+			'oardefault',
+		],
+		[
+			'a landscape frame',
+			'480',
+			'360',
+			'maxresdefault',
+		],
+		[
+			'a square frame',
+			'360',
+			'360',
+			'maxresdefault',
+		],
+		[
+			'the original size',
+			'0',
+			'0',
+			'maxresdefault',
+		],
+		[
+			'a height alone',
+			'0',
+			'720',
+			'maxresdefault',
+		],
+	])('asks YouTube\'s image host, not the backend, for the picture that suits %s', (_frame, width, height, thumbnail) => {
 		expect(service.buildResourceUrl({
 			source: IMAGE_SOURCES.YOUTUBE_POSTER,
-			params: { videoId: 'eIiZ-JHL5aw' },
+			params: { videoId: 'eIiZ-JHL5aw', width, height },
 			correlationId: 'test',
-		})).toBe('https://i.ytimg.com/vi/eIiZ-JHL5aw/hqdefault.jpg')
+		})).toBe(`https://i.ytimg.com/vi/eIiZ-JHL5aw/${thumbnail}.jpg`)
 	})
 
 	it('should URI-encode parameter values', () => {

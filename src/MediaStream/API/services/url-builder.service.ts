@@ -1,5 +1,6 @@
 import type { ImageProcessingContext } from '../types/image-source.types.js'
 import { Injectable } from '@nestjs/common'
+import { youTubeThumbnail } from '#microservice/common/utils/youtube-poster.util'
 import { ConfigService } from '#microservice/Config/config.service'
 import { CorrelatedLogger } from '#microservice/Correlation/utils/logger.util'
 
@@ -17,7 +18,10 @@ export class UrlBuilderService {
 	buildResourceUrl(context: ImageProcessingContext): string {
 		const { source, params } = context
 
-		let url = source.urlPattern.replace('{baseUrl}', this.baseUrl)
+		let url = source.urlPattern
+			.replace('{baseUrl}', this.baseUrl)
+			// Which of YouTube's pictures: the shape asked for decides it.
+			.replace('{thumbnail}', () => youTubeThumbnail(Number(params.width), Number(params.height)))
 
 		for (const [key, value] of Object.entries(params)) {
 			if (value !== undefined) {

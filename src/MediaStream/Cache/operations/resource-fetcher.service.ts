@@ -13,6 +13,7 @@ import UnableToStoreFetchedResourceException from '#microservice/API/exceptions/
 import { MAX_FILE_SIZES } from '#microservice/common/constants/image-limits.constant'
 import { UnsupportedSourceFormatError, UpstreamBodyError, UpstreamResourceTooLargeError } from '#microservice/common/errors/media-stream.errors'
 import { errorMessage } from '#microservice/common/utils/error-message.util'
+import { smallerYouTubePosters } from '#microservice/common/utils/youtube-poster.util'
 import { ConfigService } from '#microservice/Config/config.service'
 import { currentImageRequest } from '#microservice/Correlation/utils/image-request-log.util'
 import { CorrelatedLogger } from '#microservice/Correlation/utils/logger.util'
@@ -168,7 +169,15 @@ export class ResourceFetcher {
 			throw new UnableToFetchResourceException(request.resourceTarget, negativeCached.status)
 		}
 
-		const response = await this.fetchResourceResponseJob.handle(request)
+		let response = await this.fetchResourceResponseJob.handle(request.resourceTarget)
+		// Only a picture that does not exist: after any other failure a lesser
+		// one would be kept for as long as the right one.
+		for (const smaller of smallerYouTubePosters(request.resourceTarget)) {
+			if (response.status !== 404) {
+				break
+			}
+			response = await this.fetchResourceResponseJob.handle(smaller)
+		}
 		if (response.status >= 400) {
 			const status = response.status
 			await this.cacheManager.set(namespace, negativeCacheKey, {
