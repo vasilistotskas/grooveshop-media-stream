@@ -1,3 +1,9 @@
+## [3.16.2](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.16.1...v3.16.2) (2026-12-24)
+
+### Bug Fixes
+
+* **deps:** update NestJS, the S3 client and the release and build tooling ([#123](https://github.com/vasilistotskas/grooveshop-media-stream/issues/123)) ([0b6b318](https://github.com/vasilistotskas/grooveshop-media-stream/commit/0b6b318922d35c71d53e0173d78e444466b80930))
+
 ## [3.16.1](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.16.0...v3.16.1) (2026-12-24)
 
 ### Bug Fixes
