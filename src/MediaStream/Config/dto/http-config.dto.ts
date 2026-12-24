@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer'
-import { IsArray, IsBoolean, IsDefined, IsNumber, IsString, Max, Min, ValidateNested } from 'class-validator'
+import { IsArray, IsBoolean, IsDefined, IsInt, IsNumber, IsString, Max, Min, ValidateNested } from 'class-validator'
 
 export class CircuitBreakerConfigDto {
 	@IsBoolean()
