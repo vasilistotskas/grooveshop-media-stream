@@ -173,15 +173,16 @@ export class HttpClientService implements OnModuleInit, OnModuleDestroy {
 			await pipeline(body, through, into, { signal })
 		}
 		catch (error: unknown) {
-			if (signal.aborted) {
-				outcome = 'failure'
-				throw new UpstreamBodyTimeoutError(this.bodyTimeout)
-			}
+			// Ahead of the deadline: a fault of ours still closing its file when
+			// the time runs out is not the upstream's.
 			if (isOwnFault(error)) {
 				outcome = 'neither'
 				throw error
 			}
 			outcome = 'failure'
+			if (signal.aborted) {
+				throw new UpstreamBodyTimeoutError(this.bodyTimeout)
+			}
 			throw new UpstreamBodyError(`Upstream body broke off: ${errorMessage(error)}`)
 		}
 		finally {

@@ -194,6 +194,19 @@ describe('httpClientService', () => {
 			await expect(read('whole')).resolves.toBeUndefined()
 		})
 
+		it('keeps the type of a refusal still closing its file at the deadline', async () => {
+			const refusal = new UnsupportedSourceFormatError()
+			const slowToClose = new Writable({
+				write: (_chunk, _encoding, callback) => callback(refusal),
+				// Past `http.bodyTimeout`, which is 100 ms here.
+				destroy: (error, callback) => setTimeout(callback, 200, error),
+			})
+
+			await expect(read('whole', slowToClose)).rejects.toBe(refusal)
+
+			expect(client.getStats().failedRequests).toBe(0)
+		})
+
 		/** Two stalled bodies open the breaker; the wait lets it try again. */
 		const halfOpen = async () => {
 			await expect(read('stall')).rejects.toBeInstanceOf(UpstreamBodyTimeoutError)

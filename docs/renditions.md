@@ -270,8 +270,10 @@ nothing: the state is the uploads and the store).
 4. **Leave what cannot be rendered alone** (source missing, too large, not
    an image, or a request that cannot be built) for six hours, in memory, so a
    bad upload is not retried every cycle. A failure that may pass (no whole
-   answer from the source, a 408, 429 or 5xx, an open breaker, a file that
-   could not be stored) leaves the upload alone for ten minutes only. Each failure is one WARN line with
+   answer from the source, a 408, 429 or 5xx, an open breaker, a download
+   that could not be written to its temporary file) leaves the upload alone
+   for ten minutes only; a rendition the store refused to keep is made again
+   on the next pass. Each failure is one WARN line with
    the upload, the rendition and the error as fields (`log.schema`,
    `log.upload`, `log.width`/`height`/`format`, `log.error_class`,
    `log.error`; `docs/observability.md`). A failure while checking an upload
