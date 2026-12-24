@@ -9,10 +9,12 @@ import type { TenantDomainsService } from '#microservice/Validation/services/ten
 import { SchedulerRegistry } from '@nestjs/schedule'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import CacheImageRequest, { FitOptions, ResizeOptions, SupportedResizeFormats } from '#microservice/API/dto/cache-image-request.dto'
+import UnableToFetchResourceException from '#microservice/API/exceptions/unable-to-fetch-resource.exception'
+import UnableToStoreFetchedResourceException from '#microservice/API/exceptions/unable-to-store-fetched-resource.exception'
 import { UrlBuilderService } from '#microservice/API/services/url-builder.service'
-import { BackgroundYieldError, RenditionStoreUnavailableError, UpstreamResourceTooLargeError } from '#microservice/common/errors/media-stream.errors'
+import { BackgroundYieldError, CircuitBreakerOpenError, RenditionStoreUnavailableError, UpstreamResourceTooLargeError } from '#microservice/common/errors/media-stream.errors'
 import { CorrelatedLogger } from '#microservice/Correlation/utils/logger.util'
-import { CHECK_CONCURRENCY, FAILED_SOURCE_RETRY_MS, RenditionGeneratorService, YIELD_BACKOFF_MS } from '#microservice/Renditions/services/rendition-generator.service'
+import { CHECK_CONCURRENCY, FAILED_SOURCE_RETRY_MS, PASSING_FAILURE_RETRY_MS, RenditionGeneratorService, YIELD_BACKOFF_MS } from '#microservice/Renditions/services/rendition-generator.service'
 import { RenditionSourceScanner } from '#microservice/Renditions/services/rendition-source-scanner.service'
 import { createConfigServiceMock } from '../helpers/config-service.mock.js'
 
@@ -535,6 +537,46 @@ describe('renditionGeneratorService', () => {
 			expect(metrics.recordRenditionPregeneration).toHaveBeenCalledWith('failed')
 		})
 
+		it.each([
+			[
+				'a fetch that got no whole answer',
+				new UnableToFetchResourceException('http://backend/a.png', null),
+			],
+			[
+				'an upstream 503',
+				new UnableToFetchResourceException('http://backend/a.png', 503),
+			],
+			[
+				'an open circuit breaker',
+				new CircuitBreakerOpenError(),
+			],
+			[
+				'a file that could not be stored',
+				new UnableToStoreFetchedResourceException('http://backend/a.png'),
+			],
+		])('tries an upload again soon after %s', async (_cause, error) => {
+			operation.execute.mockRejectedValue(error)
+			const service = build()
+
+			await service.runCycle()
+			const within = await service.runCycle()
+			vi.setSystemTime(NOW + PASSING_FAILURE_RETRY_MS + 1)
+			const after = await service.runCycle()
+
+			expect(within.pending).toBe(0)
+			expect(after.pending).toBe(1)
+		})
+
+		it.each([404, 302])('leaves an upload the source answers %i for alone for the long while', async (status) => {
+			operation.execute.mockRejectedValue(new UnableToFetchResourceException('http://backend/a.png', status))
+			const service = build()
+
+			await service.runCycle()
+			vi.setSystemTime(NOW + PASSING_FAILURE_RETRY_MS + 1)
+
+			expect((await service.runCycle()).pending).toBe(0)
+		})
+
 		describe('failure report', () => {
 			let event: MockInstance<typeof CorrelatedLogger.event>
 
@@ -563,7 +605,7 @@ describe('renditionGeneratorService', () => {
 					quality: 55,
 					error_class: 'UpstreamResourceTooLargeError',
 					error: 'Declared Content-Length 9263001 bytes exceeds the jpeg limit',
-					retry_in_hours: FAILED_SOURCE_RETRY_MS / 3_600_000,
+					retry_in_minutes: FAILED_SOURCE_RETRY_MS / 60_000,
 				}, 'RenditionGeneratorService')
 			})
 

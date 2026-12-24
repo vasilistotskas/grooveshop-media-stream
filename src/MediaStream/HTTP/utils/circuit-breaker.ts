@@ -41,6 +41,9 @@ export class CircuitBreaker {
 	// through while recovering; every other concurrent caller is rejected
 	// until the trial settles. See allowRequest()/releaseHalfOpenTrial().
 	private halfOpenTrialInFlight = false
+	// Moves with every change of state, so that a caller can tell an outcome
+	// of the state it was admitted in from one that arrives after it.
+	private epoch = 0
 
 	constructor(options: CircuitBreakerOptions) {
 		this.options = options
@@ -201,6 +204,7 @@ export class CircuitBreaker {
 				CorrelatedLogger.log('Circuit breaker entering half-open state', 'CircuitBreaker')
 				this.state = CircuitState.HALF_OPEN
 				this.lastStateChange = now
+				this.epoch++
 				return false
 			}
 			return true
@@ -260,6 +264,10 @@ export class CircuitBreaker {
 		return this.state
 	}
 
+	getEpoch(): number {
+		return this.epoch
+	}
+
 	/**
 	 * Get circuit breaker statistics
 	 */
@@ -296,6 +304,7 @@ export class CircuitBreaker {
 		this.requestWindow.length = 0
 		this.windowFailureCount = 0
 		this.halfOpenTrialInFlight = false
+		this.epoch++
 		CorrelatedLogger.log('Circuit breaker reset', 'CircuitBreaker')
 	}
 
@@ -307,6 +316,7 @@ export class CircuitBreaker {
 		this.lastStateChange = Date.now()
 		this.nextAttempt = Date.now() + this.options.resetTimeout
 		this.halfOpenTrialInFlight = false
+		this.epoch++
 	}
 
 	/**

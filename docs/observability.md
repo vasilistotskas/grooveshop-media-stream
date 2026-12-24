@@ -91,8 +91,8 @@ nowhere above it again:
   `ResourceFetcher` (the negative-cache entry it writes), a 5xx or a
   network fault at ERROR. `HttpClientService` logs ERROR only for those
   (the same rule as its circuit breaker), and a 4xx at debug. A body that
-  did not finish within `HTTP_BODY_TIMEOUT` is logged at ERROR by
-  `ResourceFetcher`. A repeat
+  the upstream broke off, or that did not finish within `HTTP_BODY_TIMEOUT`,
+  is logged at ERROR by `ResourceFetcher`. A repeat
   request inside the negative cache's TTL logs `Negative cache hit` at
   debug; its request line still carries `outcome=fallback`;
 - a `rejected` source (policy, not a fault) by
@@ -124,14 +124,15 @@ most of the traffic, never write a decode line.
 
 Pre-generation renders without a request, so it writes no request line. An
 upload it cannot render, or whose request it cannot build, writes one line
-at WARN, then is left alone for six hours on that pod (each replica keeps
+at WARN, then is left alone on that pod for six hours, or ten minutes for a
+failure that may pass ([renditions.md](renditions.md); each replica keeps
 its own list, so two replicas each write it once):
 
 ```json
-{"level":"warn","message":"Rendition of acme/products/photo.jpg at 1200x630 avif not generated, left alone for 6 h: Declared Content-Length 9263001 bytes exceeds the jpeg limit",
+{"level":"warn","message":"Rendition of acme/products/photo.jpg at 1200x630 avif not generated, left alone for 360 min: Declared Content-Length 9263001 bytes exceeds the jpeg limit",
  "context":"RenditionGeneratorService","schema":"acme","upload":"products/photo.jpg",
  "width":1200,"height":630,"fit":"cover","position":"entropy","format":"avif","quality":55,
- "error_class":"UpstreamResourceTooLargeError","error":"Declared Content-Length 9263001 bytes exceeds the jpeg limit","retry_in_hours":6}
+ "error_class":"UpstreamResourceTooLargeError","error":"Declared Content-Length 9263001 bytes exceeds the jpeg limit","retry_in_minutes":360}
 ```
 
 `upload` is the path under the tenant's `uploads/`; the rendition is the one

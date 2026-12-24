@@ -8,12 +8,14 @@ import { SchedulerRegistry } from '@nestjs/schedule'
 import { CronJob } from 'cron'
 import { IMAGE_SOURCES } from '#microservice/API/config/image-sources.config'
 import CacheImageRequest, { ResizeOptions } from '#microservice/API/dto/cache-image-request.dto'
+import UnableToFetchResourceException from '#microservice/API/exceptions/unable-to-fetch-resource.exception'
+import UnableToStoreFetchedResourceException from '#microservice/API/exceptions/unable-to-store-fetched-resource.exception'
 import { UrlBuilderService } from '#microservice/API/services/url-builder.service'
 import CacheImageResourceOperation from '#microservice/Cache/operations/cache-image-resource.operation'
 import { RedisCacheService } from '#microservice/Cache/services/redis-cache.service'
 import { RenditionCatalogueService } from '#microservice/Cache/services/rendition-catalogue.service'
 import { RenditionStoreService } from '#microservice/Cache/services/rendition-store.service'
-import { BackgroundYieldError, RenditionStoreUnavailableError } from '#microservice/common/errors/media-stream.errors'
+import { BackgroundYieldError, CircuitBreakerOpenError, RenditionStoreUnavailableError } from '#microservice/common/errors/media-stream.errors'
 import { errorMessage } from '#microservice/common/utils/error-message.util'
 import { isProfilePhotoPath } from '#microservice/common/utils/profile-photo.util'
 import { uploadKind } from '#microservice/common/utils/upload-source.util'
@@ -37,6 +39,9 @@ export const SOURCE_LOCK_TTL_SECONDS = 600
 
 /** A source that could not be rendered (missing, too large, not an image) is left alone for this long. */
 export const FAILED_SOURCE_RETRY_MS = 6 * 60 * 60 * 1000
+
+/** A failure that may pass is tried again after this long: past the negative cache's default. */
+export const PASSING_FAILURE_RETRY_MS = 10 * 60 * 1000
 
 /**
  * Store checks (HEAD) in flight at once. Each one in flight beyond the open
@@ -74,6 +79,13 @@ type UploadOutcome = 'completed' | 'failed' | 'interrupted'
  * upload incomplete, for the next pass.
  */
 type RenditionOutcome = UploadOutcome | 'unstored' | 'unknown'
+
+/** Whether the same upload may render on a later try: the fetch or the disk failed, not the image. */
+function mayPass(error: unknown): boolean {
+	return (error instanceof UnableToFetchResourceException && error.passing)
+		|| error instanceof UnableToStoreFetchedResourceException
+		|| error instanceof CircuitBreakerOpenError
+}
 
 /** The set of renditions an upload was checked against, whatever order the catalogue lists them in. */
 function fingerprintOf(renditions: ResizeOptions[]): string {
@@ -391,15 +403,19 @@ export class RenditionGeneratorService implements OnModuleInit, OnModuleDestroy 
 
 	/**
 	 * The one report of an upload that could not be pre-generated: counted, left
-	 * alone for `FAILED_SOURCE_RETRY_MS`, and logged as a structured event naming
+	 * alone for `FAILED_SOURCE_RETRY_MS` (`PASSING_FAILURE_RETRY_MS` for a failure
+	 * that may pass), and logged as a structured event naming
 	 * the upload, the rendition and the error, so the failures can be found by
 	 * field (`log.upload`, `log.error_class`) rather than by reading messages.
 	 */
 	private reportFailure(source: UploadedSource, options: ResizeOptions, error: unknown): void {
 		this.record('failed')
-		this.failedUntil.set(this.keyOf(source), Date.now() + FAILED_SOURCE_RETRY_MS)
-		const retryHours = FAILED_SOURCE_RETRY_MS / 3_600_000
-		CorrelatedLogger.event('warn', `Rendition of ${this.keyOf(source)} at ${options.width}x${options.height} ${options.format} not generated, left alone for ${retryHours} h: ${errorMessage(error)}`, {
+		const retryMs = mayPass(error)
+			? PASSING_FAILURE_RETRY_MS
+			: FAILED_SOURCE_RETRY_MS
+		this.failedUntil.set(this.keyOf(source), Date.now() + retryMs)
+		const retryMinutes = retryMs / 60_000
+		CorrelatedLogger.event('warn', `Rendition of ${this.keyOf(source)} at ${options.width}x${options.height} ${options.format} not generated, left alone for ${retryMinutes} min: ${errorMessage(error)}`, {
 			schema: source.tenantSchema,
 			upload: source.source,
 			width: options.width,
@@ -412,7 +428,7 @@ export class RenditionGeneratorService implements OnModuleInit, OnModuleDestroy 
 				? error.name
 				: typeof error,
 			error: errorMessage(error),
-			retry_in_hours: retryHours,
+			retry_in_minutes: retryMinutes,
 		}, RenditionGeneratorService.name)
 	}
 

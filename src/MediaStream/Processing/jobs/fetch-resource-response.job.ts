@@ -1,5 +1,6 @@
 import type { AxiosResponse } from 'axios'
 import type CacheImageRequest from '#microservice/API/dto/cache-image-request.dto'
+import type { StreamedResponse } from '#microservice/HTTP/interfaces/streamed-response.interface'
 import { Injectable } from '@nestjs/common'
 import { isAxiosError } from 'axios'
 import UnableToFetchResourceException from '#microservice/API/exceptions/unable-to-fetch-resource.exception'
@@ -15,12 +16,12 @@ import { HttpClientService } from '#microservice/HTTP/services/http-client.servi
 export default class FetchResourceResponseJob {
 	constructor(private readonly httpClientService: HttpClientService) {}
 
-	async handle(request: CacheImageRequest): Promise<AxiosResponse> {
+	/** The answer with its body to read, or the upstream's refusal without one. */
+	async handle(request: CacheImageRequest): Promise<StreamedResponse | AxiosResponse<null>> {
 		try {
-			return await this.httpClientService.request({
+			return await this.httpClientService.stream({
 				url: request.resourceTarget,
 				method: 'GET',
-				responseType: 'stream',
 			})
 		}
 		catch (error: unknown) {

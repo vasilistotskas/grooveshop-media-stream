@@ -8,11 +8,11 @@ import FetchResourceResponseJob from '#microservice/Processing/jobs/fetch-resour
 
 describe('fetchResourceResponseJob', () => {
 	let job: FetchResourceResponseJob
-	let httpClientService: { request: ReturnType<typeof vi.fn> }
+	let httpClientService: { stream: ReturnType<typeof vi.fn> }
 
 	beforeEach(async () => {
 		httpClientService = {
-			request: vi.fn(),
+			stream: vi.fn(),
 		}
 
 		const module: TestingModule = await Test.createTestingModule({
@@ -43,14 +43,13 @@ describe('fetchResourceResponseJob', () => {
 				resizeOptions: new ResizeOptions(),
 			})
 
-			httpClientService.request.mockResolvedValue(mockResponse)
+			httpClientService.stream.mockResolvedValue(mockResponse)
 
 			const result = await job.handle(request)
 
-			expect(httpClientService.request).toHaveBeenCalledWith({
+			expect(httpClientService.stream).toHaveBeenCalledWith({
 				url: request.resourceTarget,
 				method: 'GET',
-				responseType: 'stream',
 			})
 			expect(result).toEqual(mockResponse)
 		})
@@ -75,7 +74,7 @@ describe('fetchResourceResponseJob', () => {
 				resizeOptions: new ResizeOptions(),
 			})
 
-			httpClientService.request.mockRejectedValue(mockError)
+			httpClientService.stream.mockRejectedValue(mockError)
 
 			const result = await job.handle(request)
 
@@ -94,7 +93,7 @@ describe('fetchResourceResponseJob', () => {
 				headers: new AxiosHeaders(),
 				startedAt: 1n,
 			}
-			httpClientService.request.mockRejectedValue(new AxiosError('Request failed with status code 404', 'ERR_BAD_REQUEST', config as any, null, {
+			httpClientService.stream.mockRejectedValue(new AxiosError('Request failed with status code 404', 'ERR_BAD_REQUEST', config as any, null, {
 				status: 404,
 				statusText: 'Not Found',
 				headers: {} as any,
@@ -125,7 +124,7 @@ describe('fetchResourceResponseJob', () => {
 			const config = {
 				headers: new AxiosHeaders(),
 			}
-			httpClientService.request.mockRejectedValue(new AxiosError('upstream', 'ERR_BAD_RESPONSE', config, null, {
+			httpClientService.stream.mockRejectedValue(new AxiosError('upstream', 'ERR_BAD_RESPONSE', config, null, {
 				status,
 				statusText: '',
 				headers: {} as any,

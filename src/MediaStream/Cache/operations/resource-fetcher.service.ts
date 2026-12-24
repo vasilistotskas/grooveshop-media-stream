@@ -7,12 +7,11 @@ import { Buffer } from 'node:buffer'
 import { createWriteStream } from 'node:fs'
 import { unlink } from 'node:fs/promises'
 import { Transform } from 'node:stream'
-import { pipeline } from 'node:stream/promises'
 import { Injectable } from '@nestjs/common'
 import UnableToFetchResourceException from '#microservice/API/exceptions/unable-to-fetch-resource.exception'
 import UnableToStoreFetchedResourceException from '#microservice/API/exceptions/unable-to-store-fetched-resource.exception'
 import { MAX_FILE_SIZES } from '#microservice/common/constants/image-limits.constant'
-import { UnsupportedSourceFormatError, UpstreamResourceTooLargeError } from '#microservice/common/errors/media-stream.errors'
+import { UnsupportedSourceFormatError, UpstreamBodyError, UpstreamResourceTooLargeError } from '#microservice/common/errors/media-stream.errors'
 import { errorMessage } from '#microservice/common/utils/error-message.util'
 import { ConfigService } from '#microservice/Config/config.service'
 import { currentImageRequest } from '#microservice/Correlation/utils/image-request-log.util'
@@ -138,7 +137,6 @@ class SourceGuard extends Transform {
 @Injectable()
 export class ResourceFetcher {
 	private readonly negativeCacheTtl: number
-	private readonly bodyTimeoutMs: number
 
 	constructor(
 		private readonly fetchResourceResponseJob: FetchResourceResponseJob,
@@ -149,7 +147,6 @@ export class ResourceFetcher {
 		// Negative-cache TTL in seconds. Stored timestamp is Date.now() (ms);
 		// comparison uses negativeCacheTtl * 1000 to convert to ms — do NOT pre-multiply here.
 		this.negativeCacheTtl = configService.get('cache.image.negativeCacheTtl')
-		this.bodyTimeoutMs = configService.get('http.bodyTimeout')
 	}
 
 	/**
@@ -172,8 +169,8 @@ export class ResourceFetcher {
 		}
 
 		const response = await this.fetchResourceResponseJob.handle(request)
-		if (!response || response.status >= 400) {
-			const status = response?.status || 404
+		if (response.status >= 400) {
+			const status = response.status
 			await this.cacheManager.set(namespace, negativeCacheKey, {
 				status,
 				timestamp: Date.now(),
@@ -182,9 +179,10 @@ export class ResourceFetcher {
 			throw new UnableToFetchResourceException(request.resourceTarget, status)
 		}
 
-		if (!response.data || typeof response.data.pipe !== 'function') {
+		// An answer that is neither refused nor readable: a redirect, which is not followed.
+		if (!('pipeBody' in response)) {
 			CorrelatedLogger.error(`Upstream response for ${request.resourceTarget} carries no streamable body`, undefined, ResourceFetcher.name)
-			throw new UnableToStoreFetchedResourceException(request.resourceTarget)
+			throw new UnableToFetchResourceException(request.resourceTarget, response.status)
 		}
 
 		// An unparsable Content-Length is treated as absent; the streamed count still applies.
@@ -197,9 +195,9 @@ export class ResourceFetcher {
 		}
 
 		// Also the byte counter for servers that lie about (or omit)
-		// Content-Length. pipeline() destroys every stream — upstream socket
-		// included — as soon as any one of them errors, so a tripped guard
-		// cannot leak the connection back to the agent pool half-read.
+		// Content-Length. A failing pipeline destroys every stream, the upstream
+		// socket included, so a tripped guard cannot leak the connection back to
+		// the agent pool half-read.
 		const guard = new SourceGuard(
 			request.resourceTarget,
 			declaredBytes,
@@ -207,23 +205,19 @@ export class ResourceFetcher {
 			log,
 		)
 
-		// `http.timeout` no longer applies once the headers are in. A limit on
-		// the whole body, not an idle one, also ends a source that sends a byte
-		// now and then.
-		const signal = AbortSignal.timeout(this.bodyTimeoutMs)
 		try {
-			await pipeline(response.data, guard, createWriteStream(tempPath), { signal })
+			await response.pipeBody(guard, createWriteStream(tempPath))
 		}
 		catch (error: unknown) {
 			await unlink(tempPath).catch(() => {})
 			if (error instanceof UpstreamResourceTooLargeError || error instanceof UnsupportedSourceFormatError) {
 				throw error
 			}
-			if (signal.aborted) {
+			if (error instanceof UpstreamBodyError) {
 				if (log) {
 					log.inputBytes = guard.bytes
 				}
-				CorrelatedLogger.error(`Upstream body for ${request.resourceTarget} did not finish within ${this.bodyTimeoutMs}ms`, undefined, ResourceFetcher.name)
+				CorrelatedLogger.error(`${error.message} for ${request.resourceTarget}`, undefined, ResourceFetcher.name)
 				throw new UnableToFetchResourceException(request.resourceTarget, null)
 			}
 			CorrelatedLogger.error(`Failed to store ${request.resourceTarget} to ${tempPath}: ${errorMessage(error)}`, error instanceof Error
