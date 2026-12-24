@@ -172,6 +172,7 @@ export const APP_CONFIG_SCHEMA: ConfigSchema = {
 
 	// HTTP client configuration
 	'http.timeout': { env: 'HTTP_TIMEOUT', default: 30000, type: 'number' },
+	'http.bodyTimeout': { env: 'HTTP_BODY_TIMEOUT', default: 30000, type: 'number' },
 	'http.maxRetries': { env: 'HTTP_MAX_RETRIES', default: 3, type: 'number' },
 	'http.retryDelay': { env: 'HTTP_RETRY_DELAY', default: 1000, type: 'number' },
 	'http.maxRetryDelay': { env: 'HTTP_MAX_RETRY_DELAY', default: 10000, type: 'number' },

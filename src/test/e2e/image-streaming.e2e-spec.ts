@@ -148,6 +148,7 @@ describe('image streaming (e2e)', () => {
 			.expect(200)
 
 		// Fallback path serves the processed default image
+		expect(response.headers['cache-control']).toBe('max-age=300, s-maxage=300, public')
 		expect(response.headers['content-type']).toMatch(/^image\//)
 		expect(response.body.length).toBeGreaterThan(0)
 	})

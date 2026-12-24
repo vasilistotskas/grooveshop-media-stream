@@ -138,6 +138,7 @@ class SourceGuard extends Transform {
 @Injectable()
 export class ResourceFetcher {
 	private readonly negativeCacheTtl: number
+	private readonly bodyTimeoutMs: number
 
 	constructor(
 		private readonly fetchResourceResponseJob: FetchResourceResponseJob,
@@ -148,11 +149,13 @@ export class ResourceFetcher {
 		// Negative-cache TTL in seconds. Stored timestamp is Date.now() (ms);
 		// comparison uses negativeCacheTtl * 1000 to convert to ms — do NOT pre-multiply here.
 		this.negativeCacheTtl = configService.get('cache.image.negativeCacheTtl')
+		this.bodyTimeoutMs = configService.get('http.bodyTimeout')
 	}
 
 	/**
 	 * Fetch the request's resource into `tempPath`.
-	 * @throws UnableToFetchResourceException on upstream failure (recorded in the negative cache for the TTL)
+	 * @throws UnableToFetchResourceException on upstream failure (recorded in the negative cache for the TTL),
+	 * or when the body does not finish within `http.bodyTimeout` (not recorded)
 	 * @throws UnsupportedSourceFormatError when the bytes are not a format the pipeline accepts
 	 * @throws UpstreamResourceTooLargeError when the declared or streamed size exceeds the sniffed format's limit
 	 * @throws UnableToStoreFetchedResourceException when the body cannot be written to disk
@@ -165,7 +168,7 @@ export class ResourceFetcher {
 		const negativeCached = await this.cacheManager.get<{ status: number, timestamp: number }>(namespace, negativeCacheKey)
 		if (negativeCached && Date.now() - negativeCached.timestamp < this.negativeCacheTtl * 1000) {
 			CorrelatedLogger.debug(`Negative cache hit for ${request.resourceTarget}`, ResourceFetcher.name)
-			throw new UnableToFetchResourceException(request.resourceTarget)
+			throw new UnableToFetchResourceException(request.resourceTarget, negativeCached.status)
 		}
 
 		const response = await this.fetchResourceResponseJob.handle(request)
@@ -176,7 +179,7 @@ export class ResourceFetcher {
 				timestamp: Date.now(),
 			}, this.negativeCacheTtl)
 			CorrelatedLogger.warn(`Caching negative result for ${request.resourceTarget} (status: ${status})`, ResourceFetcher.name)
-			throw new UnableToFetchResourceException(request.resourceTarget)
+			throw new UnableToFetchResourceException(request.resourceTarget, status)
 		}
 
 		if (!response.data || typeof response.data.pipe !== 'function') {
@@ -204,13 +207,24 @@ export class ResourceFetcher {
 			log,
 		)
 
+		// `http.timeout` no longer applies once the headers are in. A limit on
+		// the whole body, not an idle one, also ends a source that sends a byte
+		// now and then.
+		const signal = AbortSignal.timeout(this.bodyTimeoutMs)
 		try {
-			await pipeline(response.data, guard, createWriteStream(tempPath))
+			await pipeline(response.data, guard, createWriteStream(tempPath), { signal })
 		}
 		catch (error: unknown) {
 			await unlink(tempPath).catch(() => {})
 			if (error instanceof UpstreamResourceTooLargeError || error instanceof UnsupportedSourceFormatError) {
 				throw error
+			}
+			if (signal.aborted) {
+				if (log) {
+					log.inputBytes = guard.bytes
+				}
+				CorrelatedLogger.error(`Upstream body for ${request.resourceTarget} did not finish within ${this.bodyTimeoutMs}ms`, undefined, ResourceFetcher.name)
+				throw new UnableToFetchResourceException(request.resourceTarget, null)
 			}
 			CorrelatedLogger.error(`Failed to store ${request.resourceTarget} to ${tempPath}: ${errorMessage(error)}`, error instanceof Error
 				? error.stack

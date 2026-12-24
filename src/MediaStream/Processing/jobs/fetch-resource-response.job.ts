@@ -30,7 +30,7 @@ export default class FetchResourceResponseJob {
 				// see a 502 instead of an opaque 500.
 				if (!error.response) {
 					CorrelatedLogger.error(`Network error fetching resource: ${error.message}`, error.stack, FetchResourceResponseJob.name)
-					throw new UnableToFetchResourceException(request.resourceTarget)
+					throw new UnableToFetchResourceException(request.resourceTarget, null)
 				}
 
 				// HTTP error responses (4xx/5xx from upstream): return a shaped object

@@ -59,7 +59,7 @@ describe('httpClientService', () => {
 
 	describe('a refused stream request', () => {
 		// The upstream keeps its connections open far longer than a fetch may
-		// take (static-svc: 65 s), so only the client can free the socket.
+		// take, so only the client can free the socket.
 		it.each([404, 502])('frees its connection after a %i', async (status) => {
 			const server = createServer((_request, response) => {
 				response.statusCode = status

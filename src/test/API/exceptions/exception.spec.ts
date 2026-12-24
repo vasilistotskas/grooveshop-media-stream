@@ -9,14 +9,14 @@ describe('unableToFetchResourceException', () => {
 		// Production code uses a generic message; the resource URL is in context, not the message
 		const expectedMessage = 'Requested resource could not be fetched'
 
-		const exception = new UnableToFetchResourceException(resource)
+		const exception = new UnableToFetchResourceException(resource, 404)
 
 		expect(exception.message).toBe(expectedMessage)
 	})
 
 	it('should be an instance of Error', () => {
 		const resource = 'http://example.com/image.jpg'
-		const exception = new UnableToFetchResourceException(resource)
+		const exception = new UnableToFetchResourceException(resource, 404)
 
 		expect(exception).toBeInstanceOf(Error)
 	})

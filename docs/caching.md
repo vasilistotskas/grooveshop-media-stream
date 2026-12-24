@@ -13,6 +13,16 @@ Two registered layers, checked in priority order: Memory (node-cache, priority 1
 
 There is no access counting and no cache warming. The memory and Redis tiers fill on demand (a store hit is one GET), and the bucket's lifecycle rule, not the service, expires objects. Pre-generation writes the store only (`OperationContext.storeOnly`): a rendition made before anyone asked would push visitors' entries out of both tiers.
 
+## The default image
+
+A request whose image cannot be produced is answered 200 with the default image, under the image's own URL, so
+`ImageStreamService` says what a cache may keep of it (`fallbackCachingOf`):
+
+| Cause | `Cache-Control` |
+|---|---|
+| The source is missing (an upstream 4xx other than 408 and 429, also when read from the negative cache), too large or not a supported format | `public` for the negative cache's own `CACHE_IMAGE_NEGATIVE_TTL` |
+| Anything else: a network fault, a timeout, a 408, 429 or 5xx, an open breaker, an SVG the sanitiser gave up on, a processing error | `no-store`, so a passing failure never hides a healthy image |
+
 ## Profile Photos
 
 A profile photo its owner removes has to disappear, copies included. Files under a tenant's `uploads/users/` are therefore kept differently from every other image (`common/utils/profile-photo.util.ts`):

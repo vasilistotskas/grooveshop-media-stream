@@ -59,7 +59,7 @@ value is left out rather than written as `null`.
 | `cache` | string | `memory`, `redis`, `store` (the rendition store) or `miss`; absent when the request never reached the lookup (400, 404, 429) |
 | `coalesced` | boolean | `true` when the request waited for another request's fetch and processing of the same resource; it then has no input fields of its own |
 | `input_format` | string | The format sniffed from the bytes: `jpeg`, `png`, `webp`, `gif`, `tiff`, `avif`, `svg`; absent for a cache hit, or when the bytes matched none of them |
-| `input_bytes` | number | Bytes downloaded. For a source refused on its declared size, the declared `Content-Length` |
+| `input_bytes` | number | Bytes downloaded, what had arrived when the body ran out of time included. For a source refused on its declared size, the declared `Content-Length` |
 | `output_format`, `output_bytes` | string, number | What was sent: the image, or the default image for `fallback` / `rejected`; absent for a 304 or an error body |
 | `admission_wait_ms` | number | Time spent waiting for a processing slot, summed over every pipeline the request ran, including a wait that ended in a 503 |
 | `duration_ms` | number | From the first image-route middleware to the response closing |
@@ -90,7 +90,9 @@ nowhere above it again:
   WARN by `FetchResourceResponseJob` (status and URL) and by
   `ResourceFetcher` (the negative-cache entry it writes), a 5xx or a
   network fault at ERROR. `HttpClientService` logs ERROR only for those
-  (the same rule as its circuit breaker), and a 4xx at debug. A repeat
+  (the same rule as its circuit breaker), and a 4xx at debug. A body that
+  did not finish within `HTTP_BODY_TIMEOUT` is logged at ERROR by
+  `ResourceFetcher`. A repeat
   request inside the negative cache's TTL logs `Negative cache hit` at
   debug; its request line still carries `outcome=fallback`;
 - a `rejected` source (policy, not a fault) by

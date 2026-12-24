@@ -1,5 +1,5 @@
 import { Type } from 'class-transformer'
-import { IsArray, IsBoolean, IsDefined, IsNumber, IsString, Max, Min, ValidateNested } from 'class-validator'
+import { IsArray, IsBoolean, IsDefined, IsInt, IsNumber, IsString, Max, Min, ValidateNested } from 'class-validator'
 
 export class CircuitBreakerConfigDto {
 	@IsBoolean()
@@ -47,6 +47,11 @@ export class HttpConfigDto {
 	@Min(1000)
 	@Max(300000)
 	timeout!: number
+
+	@IsInt()
+	@Min(1000)
+	@Max(300000)
+	bodyTimeout!: number
 
 	@IsNumber()
 	@Min(0)
