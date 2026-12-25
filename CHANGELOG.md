@@ -1,3 +1,9 @@
+## [3.16.6](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.16.5...v3.16.6) (2026-12-25)
+
+### Bug Fixes
+
+* **deps:** axios, NestJS and Node on their latest versions, and the type check on TypeScript 7 ([#128](https://github.com/vasilistotskas/grooveshop-media-stream/issues/128)) ([82148e9](https://github.com/vasilistotskas/grooveshop-media-stream/commit/82148e99c70d2287407a86d4b5454e1a40a78a1f))
+
 ## [3.16.5](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.16.4...v3.16.5) (2026-12-24)
 
 ### Bug Fixes
