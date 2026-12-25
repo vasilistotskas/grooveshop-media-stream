@@ -11,13 +11,13 @@ updates:
       dev-tooling:
         dependency-type: development
     ignore:
-      # TypeScript 7 (the Go-native compiler) ships no JS API, and
-      # typescript-eslint refuses it outright ("typescript-eslint does
-      # not support TS 7.0", PR #22's CI). Remove this once TS 7.1 has
-      # its API and typescript-eslint supports it.
+      # typescript stays on 6 for lint: typescript-eslint requires <6.1.0 and
+      # refuses TypeScript 7 as the project's `typescript`
+      # (typescript-eslint/typescript-eslint#13457). The type check already runs
+      # on 7, under the name @typescript/native, which this rule does not hold.
       - dependency-name: "typescript"
         versions: [">=7.0.0"]
-      # @nestjs/schedule pins cron exactly (12.0.4 depends on cron 4.4.0),
+      # @nestjs/schedule pins cron exactly (12.0.5 depends on cron 4.4.0),
       # and SchedulerRegistry.addCronJob takes that copy's CronJob, so a
       # cron of our own at any other version fails the type check (#88).
       # Bump cron together with @nestjs/schedule, to the version it pins.

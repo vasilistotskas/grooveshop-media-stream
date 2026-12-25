@@ -15,7 +15,7 @@ pnpm run build            # Production build (SWC compiler via nest-cli)
 pnpm run prod             # Run production build (node build/dist/main.js)
 pnpm run lint             # ESLint with auto-fix (whole repo)
 pnpm run lint:ci          # ESLint without fixing (what CI runs)
-pnpm run type-check       # Two tsc passes: src (strict) + specs (tsconfig.spec.json)
+pnpm run type-check       # Two TypeScript 7 passes: src (strict) + specs (tsconfig.spec.json)
 pnpm run test             # Unit + integration tests (vitest; coverage off)
 pnpm run test:coverage    # Same suite with coverage and the floors from vitest.config.ts
 pnpm run test:e2e         # E2E tests (separate vitest config)
@@ -157,6 +157,7 @@ Copy `.env.example` to `.env`. Critical ones: `PORT` (default 3003), `BACKEND_UR
 - ESM modules (`"type": "module"`), SWC builds (`nest-cli.json`), Vitest with `unplugin-swc`
 - Unit tests in `src/test/` as `*.spec.ts`, E2E in `src/test/e2e/` as `*.e2e-spec.ts`, performance specs in `src/test/performance/` (own config). `src/test/helpers/config-service.mock.ts` provides `createConfigServiceMock(overrides)` — a `ConfigService` double with every schema default; config is read in constructors, so build a new instance per configuration under test
 - Prefer fake timers (`vi.useFakeTimers`) over real sleeps and `vi.stubEnv` over `process.env` writes
+- Two TypeScripts: `@typescript/native` (7) runs `type-check`, by path because both packages ship a `tsc`; `typescript` (6) is what typescript-eslint and the Nest CLI load
 - Node.js per `engines` in `package.json`, pnpm package manager (`packageManager` field)
 
 ## Documentation citations

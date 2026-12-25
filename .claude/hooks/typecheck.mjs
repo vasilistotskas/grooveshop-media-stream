@@ -12,7 +12,8 @@
  *   real ones in them. On failure, exit 2 with the compiler output on stderr so the
  *   errors have to be addressed before the turn ends.
  *
- * Runs the checkout's own `tsc` with this process's node, never through `pnpm`:
+ * Runs the checkout's own TypeScript 7 compiler (`@typescript/native`, the one the
+ * script names) with this process's node, never through `pnpm`:
  * `verifyDepsBeforeRun` defaults to `install`, and a hook must never install.
  *
  * A timeout puts the marker back and exits 0: a slow machine must not be able to
@@ -46,9 +47,9 @@ if (!checkout) {
 }
 for (const other of later) markPending(session, other)
 
-const tsc = join(checkout, 'node_modules', 'typescript', 'bin', 'tsc')
+const tsc = join(checkout, 'node_modules', '@typescript', 'native', 'bin', 'tsc')
 if (!existsSync(tsc)) {
-  process.stderr.write(`typescript is not installed in ${checkout}; skipping type-check.\n`)
+  process.stderr.write(`@typescript/native is not installed in ${checkout}; skipping type-check.\n`)
   process.exit(0)
 }
 

@@ -31,8 +31,8 @@
     "repl": "nest start --watch --entryFile repl",
     "lint": "eslint . --fix",
     "lint:ci": "eslint .",
-    "type-check": "tsc --noEmit && tsc --noEmit -p tsconfig.spec.json",
-    "type-check:watch": "tsc --noEmit --watch",
+    "type-check": "node node_modules/@typescript/native/bin/tsc --noEmit && node node_modules/@typescript/native/bin/tsc --noEmit -p tsconfig.spec.json",
+    "type-check:watch": "node node_modules/@typescript/native/bin/tsc --noEmit --watch",
     "test": "vitest run",
     "test:e2e": "vitest run --config src/test/vitest.e2e.ts",
     "test:perf": "vitest run --config src/test/vitest.perf.ts",
@@ -42,15 +42,15 @@
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1197.0",
-    "@nestjs/axios": "12.0.2",
+    "@nestjs/axios": "12.0.3",
     "@nestjs/common": "12.7.6",
-    "@nestjs/config": "12.1.1",
+    "@nestjs/config": "12.1.2",
     "@nestjs/core": "12.7.6",
     "@nestjs/platform-express": "12.7.6",
-    "@nestjs/schedule": "12.0.4",
+    "@nestjs/schedule": "12.0.5",
     "@nestjs/terminus": "12.2.1",
     "@prometheus-io/client": "0.16.1",
-    "axios": "1.22.0",
+    "axios": "1.23.0",
     "class-transformer": "0.5.1",
     "class-validator": "0.15.1",
     "compression": "1.8.2",
@@ -66,7 +66,7 @@
   },
   "devDependencies": {
     "@antfu/eslint-config": "10.0.0",
-    "@nestjs/cli": "12.0.15",
+    "@nestjs/cli": "12.1.0",
     "@nestjs/testing": "12.7.6",
     "@semantic-release/changelog": "8.0.0",
     "@semantic-release/commit-analyzer": "14.0.0",
@@ -80,8 +80,9 @@
     "@types/express": "5.0.6",
     "@types/node": "26.6.12",
     "@types/supertest": "7.2.1",
+    "@typescript/native": "npm:typescript@7.1.2",
     "@vitest/coverage-v8": "5.1.2",
-    "@vitest/eslint-plugin": "1.6.28",
+    "@vitest/eslint-plugin": "1.6.29",
     "eslint": "10.17.0",
     "rimraf": "6.1.6",
     "semantic-release": "26.0.3",
@@ -117,8 +118,8 @@
       "@semantic-release/github"
     ]
   },
-  "packageManager": "pnpm@12.29.0",
+  "packageManager": "pnpm@12.30.1",
   "engines": {
-    "node": ">=26.15.0"
+    "node": ">=26.15.1"
   }
 }
