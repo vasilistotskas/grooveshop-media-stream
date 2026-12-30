@@ -241,8 +241,8 @@ importers:
         specifier: 6.2.0
         version: 6.2.0(supports-color@7.2.0)
       isomorphic-dompurify:
-        specifier: ^4.10.0
-        version: 4.10.0(@noble/hashes@1.8.2)
+        specifier: ^4.11.0
+        version: 4.11.0(@noble/hashes@1.8.2)
       node-cache:
         specifier: 5.1.2
         version: 5.1.2
@@ -3437,8 +3437,8 @@ packages:
     resolution: {integrity: sha512-FFUtZMpoZ8RqHS3XeXEmHWLA4thH+ZxCv2lOiPIn1Xc7CxrqhWzNSDzD+/chS/zbYezmiwWLdQC09JdQKmthOw==}
     engines: {node: '>=20'}
 
-  isomorphic-dompurify@4.10.0:
-    resolution: {integrity: sha512-MBjPsm6nXPjhsKevHmS4f4QewSrplcjJbBEXG96rb//NSMSGoBqKcFAaC3E66BL86qMIppLwA9evMCE3Dw+CCA==}
+  isomorphic-dompurify@4.11.0:
+    resolution: {integrity: sha512-XFncjvRkzCsbnb7I0bPbvjgRTrnmI9BqX/nFkhHHYe1o82YY2ILI4dcbeYhcdvduc9quiDf2GpEckiGR8AwM5w==}
     engines: {node: ^22.22.2 || ^24.15.0 || >=26.0.0}
 
   issue-parser@7.0.2:
@@ -8327,7 +8327,7 @@ snapshots:
 
   isexe@4.0.0: {}
 
-  isomorphic-dompurify@4.10.0(@noble/hashes@1.8.2):
+  isomorphic-dompurify@4.11.0(@noble/hashes@1.8.2):
     dependencies:
       dompurify: 3.5.2
       jsdom: 31.3.0(@noble/hashes@1.8.2)
