@@ -1,3 +1,9 @@
+## [3.16.7](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.16.6...v3.16.7) (2027-01-01)
+
+### Bug Fixes
+
+* **deps:** bump isomorphic-dompurify from 4.10.0 to 4.11.0 ([#129](https://github.com/vasilistotskas/grooveshop-media-stream/issues/129)) ([21c31f0](https://github.com/vasilistotskas/grooveshop-media-stream/commit/21c31f01b75bdb29b519f837d3aa4bfc5003403e))
+
 ## [3.16.6](https://github.com/vasilistotskas/grooveshop-media-stream/compare/v3.16.5...v3.16.6) (2026-12-25)
 
 ### Bug Fixes
