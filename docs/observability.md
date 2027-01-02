@@ -1,40 +1,22 @@
 ---
 title: Media stream request logs and metrics
-description: The one structured log line every image request writes, the pre-decode line, the Prometheus metrics for dashboards, and LogsQL / PromQL queries that use them.
+description: The structured log line every image request writes, the pre-decode and pre-generation lines, the Prometheus metrics, and the LogsQL and PromQL queries that use them.
 ---
 
 # Media stream request logs and metrics
 
-Every image request writes **one** structured log line when its response
-closes, whatever answered it. A request that reaches a decoder also writes
-one line **before** decoding, so a request that crashes the process can
-still be found. The Prometheus metrics below cover the same requests with
-low-cardinality labels for graphs.
+This page describes what the service logs and measures for images. Read it when you investigate a slow,
+failing or refused image, or a crashed pod, and before you change a log field or a metric.
 
-## Source
+Every image request writes one structured line when its response closes, whatever answered it. A miss
+also writes a line before decoding, so a request that crashes the process can still be found.
 
-| File | What it does |
-|---|---|
-| `src/MediaStream/API/middleware/image-request-log.middleware.ts` | Creates the per-request record, writes the line and the metrics sample when the response closes |
-| `src/MediaStream/Correlation/utils/image-request-log.util.ts` | The record type, the outcome and cache enums, `currentImageRequest()` |
-| `src/MediaStream/API/controllers/media-stream-image.controller.ts` | Fills in the source, the schema, the decoded path and the resize options |
-| `src/MediaStream/API/services/image-stream.service.ts` | Fills in the cache result, the outcome and the output |
-| `src/MediaStream/Cache/operations/resource-fetcher.service.ts` | Fills in the sniffed input format and the input size |
-| `src/MediaStream/Cache/operations/cache-image-resource.operation.ts` | Writes the pre-decode line (`ImageDecode`) |
-| `src/MediaStream/Renditions/services/rendition-generator.service.ts` | Writes the pre-generation failure line (`reportFailure`) |
-| `src/MediaStream/Processing/services/processing-admission.service.ts` | Adds the time spent waiting for a processing slot |
-| `src/MediaStream/common/filters/media-stream-exception.filter.ts` | Records the error class of a thrown error, and classifies `overloaded` and `timeout` |
-| `src/MediaStream/Correlation/utils/logger.util.ts` | `CorrelatedLogger.event()`, which writes a line with structured fields |
-| `src/main.ts` | `ConsoleLogger({ json, flattenParams: true })`, which puts the fields at the top level |
-| `src/MediaStream/Metrics/services/metrics.service.ts` | The metrics |
+## The request line
 
-## The line
-
-In production Nest writes one JSON object per line. The fields sit at the
-top level, next to Nest's `level`, `context` and `message`, which is the
-same flat layout the Django and agent-gateway logs use. Vector puts every
-key under `log.*` (`manifests/app-constructs/victoria-logs/values.yaml` in
-`grooveshop-infrastructure`), and `message` becomes the line's `_msg`.
+In production Nest writes one JSON object per line, with the fields at the top level beside `level`,
+`context` and `message`. Vector puts every key under `log.*`, and `message` becomes `_msg`
+(`manifests/app-constructs/victoria-logs/values.yaml` in `grooveshop-infrastructure`). Log alerts and
+Grafana's level colours depend on these fields. Outside production the log is coloured text.
 
 ```json
 {"level":"log","pid":1,"timestamp":1790000000000,"message":"image ok 200 143ms","context":"ImageRequest",
@@ -45,68 +27,70 @@ key under `log.*` (`manifests/app-constructs/victoria-logs/values.yaml` in
  "admission_wait_ms":12,"duration_ms":143,"status":200,"outcome":"ok"}
 ```
 
-`log.context:="ImageRequest"` selects exactly these lines. A field with no
-value is left out rather than written as `null`.
+`log.context:="ImageRequest"` selects exactly these lines. A field with no value is left out, not written
+as `null`.
 
 | Field | Type | Meaning |
 |---|---|---|
-| `correlation_id` | string | The `x-correlation-id` of the response, the same id every other line of the request carries in its message prefix |
-| `schema` | string | Tenant schema from the URL; `public` for `STATIC_IMAGES` and `YOUTUBE_POSTER`. Unvalidated on a 400, capped at 64 characters |
-| `source` | string | `UPLOADED_MEDIA`, `STATIC_IMAGES` or `YOUTUBE_POSTER`; absent when no route matched |
-| `path` | string | The path under `/media_stream-image/`, percent-decoded once the controller has decoded it, capped at 512 characters. Never the query string |
-| `width`, `height`, `quality` | number | As requested; absent when the segment is not a number |
-| `fit`, `position`, `format` | string | As requested (`format` is the requested output format), capped at 64 characters |
-| `cache` | string | `memory`, `redis`, `store` (the rendition store) or `miss`; absent when the request never reached the lookup (400, 404, 429) |
-| `coalesced` | boolean | `true` when the request waited for another request's fetch and processing of the same resource; it then has no input fields of its own |
-| `input_format` | string | The format sniffed from the bytes: `jpeg`, `png`, `webp`, `gif`, `tiff`, `avif`, `svg`; absent for a cache hit, or when the bytes matched none of them |
-| `input_bytes` | number | Bytes downloaded, what had arrived when the body ran out of time included. For a source refused on its declared size, the declared `Content-Length` |
-| `output_format`, `output_bytes` | string, number | What was sent: the image, or the default image for `fallback` / `rejected`; absent for a 304 or an error body |
-| `admission_wait_ms` | number | Time spent waiting for a processing slot, summed over every pipeline the request ran, including a wait that ended in a 503 |
-| `duration_ms` | number | From the first image-route middleware to the response closing |
+| `correlation_id` | string | The response's `x-correlation-id`. Other lines of the request carry it in their message prefix |
+| `schema` | string | Tenant schema from the URL, or `public`. Not validated on a 400, cut at 64 characters |
+| `source` | string | `UPLOADED_MEDIA`, `STATIC_IMAGES` or `YOUTUBE_POSTER`. Absent when no route matched |
+| `path` | string | The decoded path under `/media_stream-image/`, cut at 512 characters. Never the query string |
+| `width`, `height`, `quality` | number | As requested. Absent when the segment is not a number |
+| `fit`, `position`, `format` | string | As requested, cut at 64 characters. `format` is the requested output format |
+| `cache` | string | `memory`, `redis`, `store` or `miss`. Absent when the request never reached the lookup |
+| `coalesced` | boolean | `true` when the request waited for another request's run. It then has no input fields |
+| `input_format` | string | The detected source format. Absent for a cache hit or an unrecognised file |
+| `input_bytes` | number | Bytes downloaded, or the declared `Content-Length` for a source refused on it |
+| `output_format`, `output_bytes` | string, number | What was sent, the default image included. Absent for a 304 or an error body |
+| `admission_wait_ms` | number | Time spent waiting for processing slots, including a wait that ended in a 503 |
+| `duration_ms` | number | From the request log middleware to the response closing |
 | `status` | number | HTTP status sent |
-| `outcome` | string | See below |
-| `error` | string | Class name of the error that decided the response, e.g. `UpstreamResourceTooLargeError`, `UnableToFetchResourceException`, `ProcessingOverloadedError` |
+| `outcome` | string | See the next table |
+| `error` | string | Class name of the error that decided the response, such as `ProcessingOverloadedError` |
+
+### Outcomes
 
 | `outcome` | Status | `level` | When |
 |---|---|---|---|
-| `ok` | 200 | `log` | The image was served, from a cache tier or freshly processed |
+| `ok` | 200 | `log` | The image was served, cached or freshly processed |
 | `not_modified` | 304 | `log` | A conditional request matched the cached copy |
-| `fallback` | 200 | `log` | The default image, because fetching or processing failed (upstream 404, circuit open, Sharp error) |
-| `rejected` | 200 | **`warn`** | The default image, because the source was refused: over its format's size limit (`UpstreamResourceTooLargeError`), not a supported format (`UnsupportedSourceFormatError`), or an SVG the sanitiser failed closed on (`SvgSanitizationError`) |
-| `overloaded` | 503 | `log` | Admission control shed the request |
-| `timeout` | 503 | `log` | A pipeline or the SVG sanitiser exceeded `PROCESSING_TIMEOUT_SECONDS` |
-| `suspended` | 503 | `log` | The store is suspended (Django's tenant feed lists it): `TenantSuspendedError`, sent with `Cache-Control: no-store` |
+| `fallback` | 200 | `log` | The default image, because fetching or processing failed |
+| `rejected` | 200 | **`warn`** | The default image, because the source was refused: too large, not a supported format, or an SVG the sanitiser gave up on |
+| `overloaded` | 503 | `log` | Admission control refused the request |
+| `timeout` | 503 | `log` | A pipeline or the SVG sanitiser passed `PROCESSING_TIMEOUT_SECONDS` |
+| `suspended` | 503 | `log` | The store is suspended. Sent with `Cache-Control: no-store` |
 | `invalid` | 4xx | `log` | Validation failed or no route matched |
-| `rate_limited` | 429 | `log` | The rate limit guard refused it |
-| `error` | 5xx | `log` | Anything else, e.g. `DefaultImageFallbackError` |
-| `aborted` | any | `log` | The client closed the connection before the response finished; `status` is then what would have been sent |
+| `rate_limited` | 429 | `log` | The rate limit refused it |
+| `error` | 5xx | `log` | Anything else, such as `DefaultImageFallbackError` |
+| `aborted` | any | `log` | The client left before the response finished. `status` is what would have been sent |
 
-Faults keep their own ERROR or WARN lines with the stack and details, and
-the request line records only the class name. A failure on a miss is
-logged where its cause is known, at the level of what happened, and
-nowhere above it again:
+The request line holds numbers, short strings and fixed values. Keep image bytes, headers and the query
+string out of it, so that it never carries a token or a cookie.
 
-- a missing or unreachable source where it was raised: an upstream 4xx at
-  WARN by `FetchResourceResponseJob` (status and URL) and by
-  `ResourceFetcher` (the negative-cache entry it writes), a 5xx or a
-  network fault at ERROR. `HttpClientService` logs ERROR only for those
-  (the same rule as its circuit breaker), and a 4xx at debug. A body that
-  the upstream broke off, or that did not finish within `HTTP_BODY_TIMEOUT`,
-  is logged at ERROR by `ResourceFetcher`. A repeat
-  request inside the negative cache's TTL logs `Negative cache hit` at
-  debug; its request line still carries `outcome=fallback`;
-- a `rejected` source (policy, not a fault) by
-  `CacheImageResourceOperation.execute()` at WARN, with its detail
-  (`Source refused: …`). The SVG sanitiser still logs its own fail-closed
-  cause at ERROR (a worker failure such as `ERR_WORKER_OUT_OF_MEMORY`, or a
-  `<script` that survived sanitisation);
-- anything else by `CacheImageResourceOperation.execute()` at ERROR
-  (`Failed to execute CacheImageResourceOperation: …`).
+## Where a failure is logged
 
-### The pre-decode line
+The request line records only the error's class name. The detail is in a separate line, written where
+the cause is known.
 
-A miss writes one more line after the download and before any decoder
-(Sharp or the SVG sanitiser) sees the bytes:
+| Cause | Level | Written by |
+|---|---|---|
+| The upstream answered 4xx | WARN | `FetchResourceResponseJob` (status and URL), and `ResourceFetcher` (negative-cache entry) |
+| The upstream answered 5xx, or a network fault | ERROR | `FetchResourceResponseJob` and `HttpClientService` |
+| The body broke off or passed `HTTP_BODY_TIMEOUT` | ERROR | `ResourceFetcher` |
+| A repeat request within the negative cache's TTL | debug | `ResourceFetcher` (`Negative cache hit`) |
+| A refused source | WARN | `CacheImageResourceOperation` (`Source refused: …`) |
+| The SVG sanitiser failed | ERROR | the sanitiser, with the worker's error |
+| Anything else that fails on a miss | ERROR | `CacheImageResourceOperation` |
+| An error sent to the client | WARN for 4xx and capacity or suspension 503s, else ERROR | the exception filter |
+| Any response with status 500 or above, expected 503s included | ERROR | `TimingMiddleware` (`FAILED REQUEST`) |
+
+A missing or refused source writes no ERROR line, so a broken link or an oversized upload pages no one.
+
+## The pre-decode line
+
+A miss writes one line after the download and before Sharp or the SVG sanitiser sees the bytes. Cache
+hits and pre-generation do not write it.
 
 ```json
 {"level":"log","message":"image decode png 812345B","context":"ImageDecode","correlation_id":"3f0c…",
@@ -114,19 +98,14 @@ A miss writes one more line after the download and before any decoder
  "resource_id":"9b1e…","input_format":"png","input_bytes":812345}
 ```
 
-The request line is written when the response closes, so a decode that
-kills the process writes none. The decode line is already on stdout by
-then. **A decode line with no request line of the same `correlation_id`
-is the request that was running when the pod died.** Cache hits, which are
-most of the traffic, never write a decode line.
+A decode that kills the process leaves no request line, but this line is already out. **A decode line
+with no request line of the same `correlation_id` was running when the pod died.**
 
-### The pre-generation failure line
+## The pre-generation failure line
 
-Pre-generation renders without a request, so it writes no request line. An
-upload it cannot render, or whose request it cannot build, writes one line
-at WARN, then is left alone on that pod for six hours, or ten minutes for a
-failure that may pass ([renditions.md](renditions.md); each replica keeps
-its own list, so two replicas each write it once):
+Pre-generation has no request, so it writes no request line. An upload it cannot render writes one line
+at WARN and is then [left alone for a while](renditions.md#failures). Each replica keeps its own list,
+so two replicas may each write it once.
 
 ```json
 {"level":"warn","message":"Rendition of acme/products/photo.jpg at 1200x630 avif not generated, left alone for 360 min: Declared Content-Length 9263001 bytes exceeds the jpeg limit",
@@ -135,74 +114,54 @@ its own list, so two replicas each write it once):
  "error_class":"UpstreamResourceTooLargeError","error":"Declared Content-Length 9263001 bytes exceeds the jpeg limit","retry_in_minutes":360}
 ```
 
-`upload` is the path under the tenant's `uploads/`; the rendition is the one
-being rendered or checked when it failed. Which uploads failed, and why:
+`upload` is the path under the tenant's `uploads/`, and the other fields name the rendition that failed.
+Which uploads failed, and why:
 
 ```logsql
 _time:1d kubernetes.pod_namespace:="grooveshop" kubernetes.container_name:="media-stream" log.context:="RenditionGeneratorService" log.level:="warn" log.upload:*
   | stats by (log.schema, log.upload, log.error_class) count()
 ```
 
-The pass summary (`Rendition pre-generation: … N failed`, at info) counts
-the same failures, by upload. `mediastream_rendition_pregeneration_total{result="failed"}`
-counts them too.
-
-### Cost
-
-Writing the line is one object and one `JSON.stringify` per request, done
-by the logger that already runs. The record holds only numbers, short
-capped strings and closed enums. There are no image bytes, no request or
-response headers (so no `Authorization` or `Cookie`), and no query string.
-The fields come from values the pipeline already has, so nothing extra
-is read or parsed to produce them.
+The pass summary, `Rendition pre-generation: … N failed`, and
+`mediastream_rendition_pregeneration_total{result="failed"}` count the same failures.
 
 ## Metrics
 
-Scraped from `GET /metrics` with the `mediastream_` prefix.
+`GET /metrics` serves them in Prometheus format behind a [bearer token](operations.md#endpoints), and
+every name starts with `mediastream_`.
 
 | Metric | Type | Labels | Recorded |
 |---|---|---|---|
-| `mediastream_image_requests_total` | counter | `outcome`, `format`, `cache` | Once per image request, when it completes |
+| `mediastream_image_requests_total` | counter | `outcome`, `format`, `cache` | Once per image request |
 | `mediastream_image_request_duration_seconds` | histogram | `outcome`, `cache` | Same time as `duration_ms` |
-| `mediastream_image_input_bytes` | histogram | `format` (sniffed) | Once per completed upstream download (the request that led; coalesced waiters add nothing) |
+| `mediastream_image_input_bytes` | histogram | `format` (detected) | Once per completed upstream download. Pre-generation counts, a waiting request does not |
 
-Other metrics used below: `mediastream_cache_operations_total{operation,cache_type,status}`
-(one sample for each layer probed),
-`mediastream_image_processing_duration_seconds`,
-`mediastream_processing_pipelines{state}`,
-`mediastream_processing_rejected_total{reason}`,
-`mediastream_http_requests_total`.
+Other metrics these pages refer to are `mediastream_cache_operations_total`,
+`mediastream_image_processing_duration_seconds`, `mediastream_processing_pipelines`,
+`mediastream_processing_rejected_total` and `mediastream_http_requests_total`.
 
-**Labels are closed sets.** `outcome` is the table above, `format` is a
-supported output format or `none`, `cache` is `memory` / `redis` / `store` /
-`miss` or `none`, and the input `format` is one of the seven sniffed
-formats. That is at most 11 × 7 × 5 series for the counter.
+### Labels are closed sets
 
-**No metric carries the tenant schema, and none carries a client path.**
-Any string that matches the schema pattern reaches the route, and a
-request for a schema that does not exist still gets a default image, so a
-tenant label's values would be chosen by whoever sends requests, and every
-new one would be a new series. The service has no list of real schemas to
-check against: the tenant feed from Django carries hostnames only.
-Per-tenant breakdowns come from the `schema` log field. The HTTP `route`
-label is the registered route pattern (`/media_stream-image/*path`,
-`/health/live`, …) or `unmatched`, never the path a client sent
-(`src/MediaStream/Metrics/middleware/metrics.middleware.ts`).
+- `outcome` is a value from the table above. `cache` is `memory`, `redis`, `store`, `miss` or `none`.
+- `format` is a supported output format or `none`, so the request counter has at most 11 x 8 x 5 series.
+- The input histogram's `format` is one of the seven detected formats.
+- The HTTP `route` label is the registered route pattern, or `unmatched`. It is never the client's path.
+- **No metric carries the tenant schema or a client path.** Anyone can send any schema that matches the
+  pattern, and each new value would be a new series. The tenant feed lists hostnames and suspended
+  stores, not every schema. Get per-tenant numbers from the `schema` log field.
 
 ## Queries
 
-LogsQL runs in vmui (`logs.grooveshop.space/select/vmui`). Every query
-starts with the time range and the container:
+LogsQL runs in vmui at `logs.grooveshop.space/select/vmui`. Start each query with the time range and the
+container. The queries below write this prefix as `…`:
 
 ```logsql
 _time:1h kubernetes.pod_namespace:="grooveshop" kubernetes.container_name:="media-stream" log.context:="ImageRequest"
 ```
 
-That prefix is written `…` below.
+### Which image crashed a pod
 
-**Finding the image that crashed a pod.** A decoder that runs the process
-out of memory writes no request line, but its decode line is already on
-stdout. The decodes that never finished are the suspects:
+The decodes that never finished are the suspects:
 
 ```logsql
 _time:1d kubernetes.pod_namespace:="grooveshop" kubernetes.container_name:="media-stream"
@@ -213,19 +172,12 @@ _time:1d kubernetes.pod_namespace:="grooveshop" kubernetes.container_name:="medi
   | filter decoded:>0 finished:=0
 ```
 
-A raster file taken for SVG is a signature that shows up before any crash.
-The sniffer reads the bytes, not the extension (`isSvgHeader`), so a match
-here is a lead, not proof: a URL ending in a raster extension can still serve
-real SVG bytes. Check the source file's first bytes before calling it a
-sniffer regression:
+### Other queries
 
 ```logsql
+# A file with a raster extension that was read as SVG. Check its first bytes: it may really be SVG.
 … log.input_format:="svg" log.path:~"\\.(png|jpe?g|webp|gif|avif|tiff?)/"
-```
 
-Other useful queries:
-
-```logsql
 # Refused sources, by reason and tenant
 … log.outcome:="rejected" | stats by (log.error, log.schema) count() as n
 
@@ -246,7 +198,7 @@ Other useful queries:
 _time:1d kubernetes.container_name:="media-stream" ("3f0c…" or log.correlation_id:="3f0c…")
 ```
 
-PromQL for dashboards:
+### PromQL
 
 ```promql
 # Requests per second by outcome
@@ -266,18 +218,19 @@ sum(rate(mediastream_image_requests_total{outcome="rejected"}[5m])) * 60
 histogram_quantile(0.95, sum by (le, format) (rate(mediastream_image_input_bytes_bucket[1h])))
 ```
 
-## Size limits follow the real format
+## Source files
 
-`MAX_FILE_SIZES` (`src/MediaStream/common/constants/image-limits.constant.ts`)
-is keyed on the format sniffed from the bytes, not the URL extension.
-`ResourceFetcher` holds back the first kilobyte, sniffs it
-(`src/MediaStream/Cache/utils/image-format-sniff.util.ts`: raster
-signatures, then the same `isSvgHeader` the pipeline uses), and only then
-applies that format's limit, to the declared `Content-Length` at once and
-to every byte streamed after. An SVG saved as `.png` gets the 1 MB SVG
-limit, and a PNG saved as `.svg` gets the 8 MB PNG one. A source that is
-none of the seven accepted formats is refused before anything reaches the
-temp file. That includes gzip-compressed SVG, which librsvg would otherwise
-rasterise without the DOMPurify pass, and libvips' own `.v` format. The
-sniffed format also picks the SVG or raster pipeline, so the size limit
-and the pipeline always agree about what a file is.
+| File | What it does |
+|---|---|
+| `src/MediaStream/API/middleware/image-request-log.middleware.ts` | Creates the record, writes the line and the metrics sample |
+| `src/MediaStream/Correlation/utils/image-request-log.util.ts` | The record, the outcome and cache values, `currentImageRequest()` |
+| `src/MediaStream/API/controllers/media-stream-image.controller.ts` | Fills in the source, schema, path and options |
+| `src/MediaStream/API/services/image-stream.service.ts` | Fills in the cache result, outcome and output |
+| `src/MediaStream/Cache/operations/resource-fetcher.service.ts` | Fills in the input format and size |
+| `src/MediaStream/Cache/operations/cache-image-resource.operation.ts` | Writes the pre-decode line |
+| `src/MediaStream/Renditions/services/rendition-generator.service.ts` | Writes the pre-generation failure line |
+| `src/MediaStream/Processing/services/processing-admission.service.ts` | Adds the time waited for a slot |
+| `src/MediaStream/common/filters/media-stream-exception.filter.ts` | Records the error class, `overloaded`, `timeout` and `suspended` |
+| `src/MediaStream/Correlation/utils/logger.util.ts` | `CorrelatedLogger.event()`, a line with structured fields |
+| `src/main.ts` | `ConsoleLogger({ json, flattenParams: true })` |
+| `src/MediaStream/Metrics/services/metrics.service.ts` | The metrics |

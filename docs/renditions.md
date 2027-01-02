@@ -1,339 +1,243 @@
 ---
 title: Renditions - presets, the rendition store and pre-generation
-description: How the media stream bounds the renditions it makes, keeps them in a bucket every replica shares, and renders an upload's renditions before anyone asks. Why, how it behaves, how to configure and watch it.
+description: Which sizes and qualities the media stream produces, the bucket every replica shares, and how an upload's renditions are made before anyone asks.
 ---
 
 # Renditions: presets, the rendition store and pre-generation
 
-A **rendition** is one processed image: a source, a size, a crop, a format
-and a quality. Every rendition is made on its first request and kept. Three
-mechanisms keep the cost of making them off the visitor's request.
+A **rendition** is one processed image: a source, a size, a crop, a format and a quality. This page
+explains the three things that keep the cost of making renditions away from visitors: presets, a shared
+store and pre-generation.
 
-The code wins over this page. Source files:
+Read it before you change which sizes are served, the bucket or the pre-generation job.
 
-| File | What it does |
+## Presets
+
+Clients choose sizes, and stored HTML keeps old URLs. So `toRendition`
+(`common/utils/rendition.util.ts`) maps every request to a preset before it is hashed. The service only
+makes and stores presets.
+
+| In the request | What is served |
 |---|---|
-| `src/MediaStream/common/constants/rendition-presets.constant.ts` | The width ladder, the width cap, the quality ladder |
-| `src/MediaStream/common/utils/rendition.util.ts` | `toRendition`: the preset a request is answered with |
-| `src/MediaStream/Cache/services/rendition-size.service.ts` | The exact sizes: the contract list, and the learned set (counts, promotes, expires, caps) |
-| `src/MediaStream/API/controllers/media-stream-image.controller.ts` | Applies it in `buildResizeOptions`, before the request is hashed |
-| `src/MediaStream/Renditions/services/rendition-generator.service.ts` | The pre-generation cron |
-| `src/MediaStream/Renditions/services/rendition-source-scanner.service.ts` | Lists the uploads on the media volume |
-| `src/MediaStream/Cache/services/rendition-store.service.ts` | The rendition store: an S3-compatible bucket, with deadlines and a breaker |
-| `src/MediaStream/Cache/services/rendition-catalogue.service.ts` | Learns which renditions a folder is shown at |
-| `src/MediaStream/Cache/utils/image-envelope.util.ts` | The one binary form Redis and the store hold an image in |
-| `src/MediaStream/Processing/services/processing-admission.service.ts` | `runAsBackground`: pre-generation yields to requests |
+| A [contract size](#contract-sizes) or a [learned size](#learned-sizes) | Exactly that size |
+| Any other width | The next step of `RENDITION_WIDTHS`: 29 steps from 64 to 2048 px |
+| Any other height, both axes set | The height that keeps the requested aspect ratio at the new width |
+| Any other height alone | The next step, and the width stays 0 |
+| 0 x 0 (the original size), or wider than 2048 | 2048 px wide |
+| AVIF quality | The requested value, capped at `PROCESSING_AVIF_MAX_QUALITY` |
+| WebP, JPEG or PNG quality | 75, 80, 85, 90 or 100: the next one at or above the request |
+| GIF or TIFF quality | 100, which the encoder ignores |
+| `position` | `centre` becomes `center`. `inside`, `outside` and `fill` ignore it, so they share `center` |
 
-## Why
+- No URL is refused for its size, so links in stored HTML, feeds and emails keep working.
+- Presets bound the work and the storage that a client enumerating sizes can cause.
+- A rendition is never smaller than requested, except past 2048 px. A smaller source is never enlarged.
+- A preset maps to itself, so pre-generated renditions and live requests share one cache identity.
+- `fit`, `background` and `trimThreshold` are not changed.
+- A request whose aspect ratio would break the pixel budget after rounding up is kept as asked.
+- Changing the ladder re-keys only the renditions it changes. It needs no `PROCESSING_VERSION` bump.
 
-Without these mechanisms the cost of a rendition falls on a visitor:
+## Contract sizes
 
-- A rendition is lost whenever its copy is: the memory tier is per pod and
-  empties on every deploy, and the shared Redis is full by design and evicts
-  (`grooveshop-infrastructure/docs/redis.md`). The same rendition then misses
-  again.
-- A miss costs an encode (AVIF is the slowest, seconds on a production core)
-  behind a bounded admission queue, one pipeline per core. A burst of
-  first-time requests (a Lighthouse run, a new store, a new layout) overflows
-  it and is answered 503.
-- Clients choose sizes. Real traffic asks for many distinct size combinations
-  and widths, and a share of them are `0 x 0` or one-axis requests from
-  TinyMCE content, whose HTML stores the URL, so a storefront release cannot
-  change them.
+Contract sizes are listed in `RENDITION_SIZES_CONTRACT`, by default
+`1200x630,1200x675,1200x900,1200x1200`. Another service states them as metadata beside the URL, so
+they must never be rounded.
 
-## 1. Presets: what is made is a finite set
+The storefront writes them as `og:image:width` and `height`, and as the sizes of an article's
+schema.org images. **Keep every size the storefront states in the list.**
 
-`toRendition` maps every request to a preset before it is hashed into its
-cache identity (the hash is the cache key, the Redis key and the store key).
-**A size the storefront asks for is answered exactly**; only a size outside
-that set snaps up:
+- A contract size is exact on every pod from the first request, with or without Redis.
+- It is never counted, seeded or evicted, and it takes no learned slot.
+- Both axes must be set. An entry past the width cap, the height cap or the pixel budget stops the
+  service at start.
 
-| Parameter | Preset |
-|---|---|
-| a contract size, see below | Exactly as asked, always |
-| a known size (`{width}x{height}`, 0 = unconstrained), see below | Exactly as asked, no extra pixel |
-| any other width | The next step of `RENDITION_WIDTHS` at or above it (29 steps, 64 to 2048 px; 11-17 % apart from 192 px up) |
-| any other height, both axes set | Follows the snapped width at the requested aspect ratio (a `cover` crop keeps its shape) |
-| any other height, one axis set | Only that axis, snapped; the other stays 0 |
-| both axes 0 (original size), or wider than 2048 | The 2048 cap |
-| quality, AVIF | `min(requested, PROCESSING_AVIF_MAX_QUALITY)` |
-| quality, WebP / JPEG / PNG | A quality in `RENDITION_QUALITIES` (75, 80, 85, 90, 100) as asked; any other rounds up to the next |
-| quality, GIF / TIFF | 100 (ignored by the encoder) |
-| position | `centre` is `center`; the fits that ignore it (`inside`, `outside`, `fill`) share `center` |
+### The size served for a contract size
 
-**Contract sizes are listed** (`RENDITION_SIZES_CONTRACT`, default
-`1200x630,1200x675,1200x900,1200x1200`): the sizes another service publishes as
-metadata with the URL, so it states the served size without fetching the image.
-The storefront writes `og:image:width`/`height` for its 1200x630 og image and
-the width and height of the Article's three schema.org `ImageObject`s (16:9, 4:3,
-1:1) from the upload's stored size. A learned size can be evicted and a snapped
-one is wider than asked, and either would make that metadata false, so a
-contract size is exact on every pod from the first request, Redis or not, and
-is never counted, seeded or kept in the learned set: one found there (learned
-before it was listed, or promoted by a pod of an earlier release during a
-rollout) is removed on the next refresh, so it holds none of the 300 slots. Both axes must be set, and
-an entry past the width cap, the height cap or the pixel budget stops the service at boot. The
-size served for a contract size, `cover`, is the box scaled down to fit the
-source, never up (`boxWithinSource`): when the source covers the box on both
-axes it is the box; otherwise the axis with the smaller `sourceAxis /
-requestAxis` ratio is the source's and the other is `Math.round(otherAxis *
-(sourceAxis / requestAxis))`, never past the source. A 1080x1080 upload asked
-for 1200x630 is 1080x567. Evaluate it exactly so, in a double, in that order:
-a .5 case can round down (`675 * (440 / 1200)` is 247.49999999999997, so a
-440 px wide upload asked for 1200x675 is 440x247, where exact rational rounding
-says 248). The
-real-Sharp spec `webp-image-manipulation.job.real-sharp.spec.ts` pins it. Keep
-every size the storefront states in the list: removing one makes its metadata
-false for every new rendition.
+With `fit=cover`, a source smaller than the box gets a smaller box of the same shape, never an
+enlargement (`boxWithinSource`).
 
-**Known sizes are learned from traffic**, not listed in the code, so a size the
-storefront starts to use becomes exact on its own:
+1. If the source covers the box on both axes, the box is served.
+2. Otherwise the axis with the smaller `sourceAxis / requestAxis` ratio takes the source's size.
+3. The other axis is `Math.round(otherAxis * (sourceAxis / requestAxis))`, never past the source.
 
-1. Each time the service renders a size for an upload (a first rendering, so
-   the count is of uploads; it repeats only after a flush, an expiry or a
-   processing-version change), it counts one in a Redis hash
-   (`renditions:sizes:seen`).
-2. At `RENDITION_SIZES_MIN_SOURCES` (10) the size is promoted into a Redis
-   sorted set (`renditions:sizes:known`), scored by when it was last asked for.
-3. A size that is asked for keeps its score fresh (each pod reports what it
-   served every 30 s). One unused for `RENDITION_SIZES_WINDOW_DAYS` (30) leaves.
-   Past `RENDITION_SIZES_MAX_KNOWN` (300) the least recently asked leaves
-   first. A prober can therefore hold at most 300 sizes exact, each by having
-   it rendered for ten uploads; the counts are pruned too, so the hash cannot
-   grow without bound.
-4. `0x0`, a width past the 2048 cap and a size past the pixel budget are never
-   promoted.
+A 1080 x 1080 upload asked for 1200 x 630 is served as 1080 x 567. The storefront computes the same
+expression in the same order, in a double, where a .5 case can round down. A 440 px wide upload asked for
+1200 x 675 is 440 x 247, not 248. `webp-image-manipulation.job.real-sharp.spec.ts` pins this.
 
-Requests never wait for Redis: each pod reads the set into memory every minute
-and answers from there. A promoted size is exact a few seconds after its tenth
-rendering (one more rendering per upload at the switch). **If Redis cannot be
-reached** the service degrades on purpose (this is not a fallback path): a
-pod keeps the last set it read, because moving a size to a different rendition
-would turn a Redis blip into a wave of misses; a pod that never had a set snaps
-everything. Nothing errors. An empty set is seeded once from
-`SEED_RENDITION_SIZES` (`common/constants/rendition-size-seed.constant.ts`):
-the sizes the request logs show asked of at least ten uploads (less the
-contract sizes, which need no learning), plus the 672, 1200 and 1440 px
-single-axis widths the storefront computes itself. It is
-a seed, not the source of truth: a deployment that already has a set ignores
-it, and a seed entry nobody asks for leaves after the window. To refresh it,
-count distinct uploads per size in the request log (`log.context:="ImageRequest"
-| stats by (log.width, log.height) count_uniq(log.path)`) and keep the sizes
-asked of at least ten.
+## Learned sizes
 
-Qualities are not learned: the five the storefront uses (75, 80, 85, 90, 100)
-are exact and any other rounds up to the next, which costs a few points of
-quality at most, not pixels.
+The storefront's other sizes are learned from traffic, so a new one becomes exact without a code change
+(`Cache/services/rendition-size.service.ts`).
 
-Properties that matter:
+1. Each time a requested size is rendered for an upload and stored, it is counted in the Redis hash
+   `renditions:sizes:seen`. The count is therefore of renderings, not of requests.
+2. At `RENDITION_SIZES_MIN_SOURCES` (10) it moves to the sorted set `renditions:sizes:known`, scored by
+   when it was last asked for.
+3. A size that goes `RENDITION_SIZES_WINDOW_DAYS` (30) without a request leaves.
+4. Past `RENDITION_SIZES_MAX_KNOWN` (300), the least recently asked leaves first.
 
-- **No URL is refused for its size.** Every stored URL (TinyMCE content,
-  feeds, sitemaps, emails) keeps working and is answered with the nearest
-  preset at or above what it asked for (or exactly, for a known size). Nothing needs a storefront release
-  first.
-- **A rendition is never smaller than requested** (except past the cap), and
-  a source narrower than the preset is never enlarged.
-- **A preset maps to itself.** Pre-generated renditions and live requests
-  share one cache identity.
-- `fit`, `background` and `trimThreshold` are not snapped. A request with an
-  aspect ratio the snap would push outside the pixel budget (1 x 8000) is
-  kept as asked.
+- `0x0`, a width past 2048 and a size past the pixel budget are never learned.
+- A client that probes sizes can hold at most 300 exact, and needs ten renderings for each. The counts
+  are pruned too, so the hash cannot grow without bound.
+- Requests never wait for Redis. A pod reads the set every minute and reports what it served every 30 s.
+- A promoted size is exact at once on the pod that promoted it, and within a minute on the others.
+- Without Redis, a pod keeps the last set it read. A pod that never read one rounds every size except
+  the contract sizes. This is intended: moving a size to another rendition would cause a wave of misses.
+- An empty set is seeded from `common/constants/rendition-size-seed.constant.ts`. A deployment that has
+  a set ignores the seed. That file says how to refresh the list.
+- Qualities are not learned.
 
-The ladder is not what raises the hit ratio: the storefront already asks each
-upload for few sizes. It bounds the work and the storage a client that
-enumerates sizes can cause, and it makes a pre-generation list finite.
-Changing the ladder re-keys the renditions it changes and needs no
-`PROCESSING_VERSION` bump.
+## The rendition store
 
-## 2. The rendition store
+Behind memory and Redis, every rendition is kept in an S3-compatible bucket (Cloudflare R2), as one
+object `{tenant}/{id}` that holds the [image envelope](caching.md#tiers). Every replica shares it, and
+it survives a deploy. The store is off while `RENDITION_STORE_ENDPOINT` or `RENDITION_STORE_BUCKET` is
+empty.
 
-Behind the memory and Redis tiers, every rendition is kept in an
-**S3-compatible bucket** (Cloudflare R2): one object per rendition,
-`{tenant}/{id}`, holding the image envelope (metadata JSON plus bytes, the
-same form Redis holds). Every replica shares it, it survives a restart or a
-deploy, and it does not depend on a node. A store hit refills memory and
-Redis.
-
-**It never holds up a request.** The failure to design out is a hung call: a stalled
-network-filesystem operation holds a libuv thread, and Sharp uses the same
-pool, so a store on a shared volume can stall image processing for minutes. The store speaks HTTP over sockets,
-which do not use that pool, and every call is bounded:
+**It never holds up a request.** A store on a network filesystem could hang and hold the libuv threads
+that Sharp uses. This store speaks HTTP over sockets, and every call is bounded:
 
 | Call | Deadline | When it fails |
 |---|---|---|
-| read (GET, HEAD) | `RENDITION_STORE_READ_TIMEOUT_MS`, 2 s | a miss: the request is processed |
-| write (PUT, DELETE, LIST) | `RENDITION_STORE_WRITE_TIMEOUT_MS`, 5 s | the image is served uncached |
+| Read (GET, HEAD) | `RENDITION_STORE_READ_TIMEOUT_MS`, 2 s | A miss: the request is processed |
+| Write (PUT, DELETE, LIST) | `RENDITION_STORE_WRITE_TIMEOUT_MS`, 5 s | The image is served uncached |
 
-- The deadline is an abort signal given to the SDK **and** a race against it,
-  so a stalled socket cannot outlive it. The SDK is told not to retry.
-- **The read deadline is measured, not guessed.** From a pod with a 500m CPU
-  limit to R2 in the EU jurisdiction, a GET on a reused connection had a p99
-  under half a second, a new TLS connection adds about 70 ms, and 50 HEADs at
-  once (which open 50 sockets) took about a second. 2 s is past every call
-  measured, and still below what a timed-out read costs instead: an encode of
-  a first-time rendition. The SDK keeps connections alive (its default agent,
-  `keepAlive`, 50 sockets), so only a burst pays a handshake per call.
-- Five failures in a row open a breaker for 30 s: the store is not called, a
-  read is a miss at once and a write is skipped. The first call after the pause
-  decides: a success closes it, a failure opens it again. A 404 is an answer,
-  not a failure.
-- **Profile photos are not kept here** (`uploads/users/`), and pre-generation
-  skips them: their copies live five minutes, in memory and Redis
-  ([Profile photos](caching.md#profile-photos)). A size only they are asked for
-  is not learned either, so a new one is answered from its preset.
-- **The response does not wait for the store write.** The image is made; a
-  slow store would only slow the request. `OperationContext.stored` is the
-  write's promise, which pre-generation awaits and the response ignores.
-- A tenant flush deletes `{tenant}/` (list, then delete in batches of 1000)
-  and is attempted even while the breaker is open: a flush is an instruction.
-  What it could not delete answers 503 `TENANT_FLUSH_INCOMPLETE`, and Django
-  retries. Every replica sweeps (it is idempotent), and each advances its own
-  flush epoch first, so the fencing of in-flight writes is unchanged: a store
-  write that a flush overtakes deletes itself.
-- Objects expire by a **lifecycle rule on the bucket** (180 days, the
-  private TTL), not by the service. There is no cleanup cron, no inventory, no
-  access counting and no cache warming: the memory tier fills on demand and a
-  store hit is one GET.
-- The store is off while `RENDITION_STORE_ENDPOINT` or
-  `RENDITION_STORE_BUCKET` is empty (development): only memory and Redis
-  remain. `CACHE_FILE_DIRECTORY` is scratch space for source downloads in
-  flight and the fallback image's renditions.
+- The deadline is an abort signal given to the SDK and a race against it, so a stalled socket cannot
+  outlive it. The SDK does not retry.
+- The read deadline stays below the cost of the encode that a timed-out read causes.
+- Five failures in a row open a breaker for 30 s. Reads then miss and writes are skipped. The next call
+  after the pause closes it or opens it again.
+- A missing object is an answer, not a failure. A missing bucket is a failure.
+- The response does not wait for the write. Pre-generation does (`OperationContext.stored`).
+- Profile photos are never stored here, so a size that only they are asked in is not learned. See
+  [Profile photos](caching.md#profile-photos).
+- A [tenant flush](caching.md#flushing-one-store) deletes the tenant's objects, even while the breaker
+  is open.
+- A lifecycle rule on the bucket, not the service, expires objects after 180 days.
 
-**Cost.** Cloudflare R2 charges for storage and for Class A (PUT, LIST) and
-Class B (GET, HEAD) operations, not for egress, and has a monthly free
-allowance (developers.cloudflare.com/r2/pricing). What the service adds to the
-bill grows with uploads and renditions, plus one HEAD per rendition of each
-upload not yet known to be complete for pre-generation, repeated at every pod
-start. Read the bucket's usage in the Cloudflare dashboard rather than
-assuming it stays inside the allowance.
+### The bucket and its credentials
 
-## Where the bucket lives
+- A bucket in the EU jurisdiction is reached only through
+  `https://<ACCOUNT_ID>.eu.r2.cloudflarestorage.com`, set in `RENDITION_STORE_ENDPOINT`.
+- The credentials are an R2 API token with object read and write on the renditions buckets only:
+  `RENDITION_STORE_ACCESS_KEY_ID` and `RENDITION_STORE_SECRET_ACCESS_KEY`. The cluster delivers them
+  as a SealedSecret.
+- The client sends only the checksums an operation requires, which every S3-compatible server accepts.
+- R2 charges for storage and for operations, not for egress. See
+  [R2 pricing](https://developers.cloudflare.com/r2/pricing/) and read the bucket's usage in the
+  dashboard.
+- Usage grows with uploads and renditions. Pre-generation also sends one HEAD per rendition of each
+  upload it does not yet know to be complete, again after every pod start.
 
-A bucket in the EU jurisdiction is reached only through the jurisdiction
-endpoint `https://<ACCOUNT_ID>.eu.r2.cloudflarestorage.com`; the endpoint is
-configuration (`RENDITION_STORE_ENDPOINT`), never a constant. Credentials are
-an R2 API token scoped to object read and write on the renditions buckets
-only (`RENDITION_STORE_ACCESS_KEY_ID`, `RENDITION_STORE_SECRET_ACCESS_KEY`),
-delivered by a SealedSecret. The client sends only the checksums an operation
-requires (`requestChecksumCalculation: 'WHEN_REQUIRED'`), the plain form every
-S3-compatible server accepts.
+## Pre-generation
 
-## 3. Pre-generation
+`RenditionGeneratorService` makes an upload's renditions before anyone asks, so the encode cost follows
+uploads rather than traffic. It needs the store and `RENDITIONS_MEDIA_DIRECTORY`: the Django media
+volume, mounted read-only, laid out as `{dir}/{tenant}/uploads/**`.
 
-`RenditionGeneratorService` renders the renditions of an upload before
-anyone asks, so the encode cost follows uploads, not traffic.
+It runs on `RENDITIONS_CRON` and compares what is uploaded with what is stored. There is no job queue
+and no event to lose, so a restart loses nothing.
 
-It is **level-triggered**: every `RENDITIONS_CRON` tick it compares what the
-application has stored with what the cache holds. There is no event to lose
-and no job queue (the service has none by design, and a restart loses
-nothing: the state is the uploads and the store).
+### Which renditions
 
-1. **Learn the catalogue.** Every rendition the service makes counts one more
-   source of its upload folder (`products`, `blog`, `tinymce`) for that
-   rendition, in one Redis hash (`renditions:catalogue`). A rendition made for
-   at least `RENDITIONS_MIN_SOURCES` different sources of a folder is one the
-   storefront shows that folder at; the most shared come first, at most
-   `RENDITIONS_MAX_PER_SOURCE` per folder. Nothing is hard-coded, so a
-   storefront that asks for new sizes is followed, and a new design is
-   learned from its first few uploads. Redis evicts: losing the hash costs
-   only the next passes, it is learned again from traffic; the hash is pruned
-   of renditions too few sources share once it passes 5000 entries, so a
-   client enumerating heights cannot grow it without bound.
-2. **Find the uploads that lack them.** The Django backend's media volume is
-   mounted read-only at `RENDITIONS_MEDIA_DIRECTORY`
-   (`{dir}/{tenant}/uploads/**`). An upload is done when every rendition of
-   its folder's catalogue is in the store: one HEAD each, least shared
-   first, up to the first one missing. No single rendition can stand for the
-   rest, because a visitor, a refused write or the bucket's expiry can leave
-   any of them absent. An upload seen to be done is not asked about again
-   until the pod restarts or the catalogue of its folder changes (a new
-   rendition, not a new order). At most 8 checks are in flight
-   (`CHECK_CONCURRENCY`): 50 at once on a pod with a CPU limit spent the read
-   deadline on TLS handshakes, lost every check and opened the breaker for live
-   requests. An upload the store could not answer about is left to the next
-   pass (unknown is not missing), and so is a rendition whose check failed
-   while rendering: it is not rendered blind. The pass ends only when the
-   breaker opens, which is the one case logged as an error. Newest uploads
-   first, so a new upload is ready before the backlog. Suspended stores are
-   skipped. Existing images are backfilled by the same pass.
-3. **Render them as background work.** `runAsBackground` admits a pipeline
-   only when no request holds or awaits a slot (a `BackgroundYieldError`
-   otherwise, which counts as no shed and no error), so a request is delayed
-   by at most the encode already running. A Redis lock per upload keeps the
-   replicas off the same one. A cycle ends after five minutes and the next
-   tick rescans. The result goes to the store only, not to the memory and
-   Redis tiers (`OperationContext.storeOnly`): those hold what visitors ask
-   for, and a pass renders a folder's whole catalogue for every upload, most
-   of it asked for rarely, which would fill the shared Redis with idle
-   entries. A visitor's first request for a rendition is a store
-   hit, which fills both tiers.
-4. **Leave what cannot be rendered alone** (source missing, too large, not
-   an image, or a request that cannot be built) for six hours, in memory, so a
-   bad upload is not retried every cycle. A failure that may pass (no whole
-   answer from the source, a 408, 429 or 5xx, an open breaker, a download
-   that could not be written to its temporary file) leaves the upload alone
-   for ten minutes only; a rendition the store refused to keep is made again
-   on the next pass. Each failure is one WARN line with
-   the upload, the rendition and the error as fields (`log.schema`,
-   `log.upload`, `log.width`/`height`/`format`, `log.error_class`,
-   `log.error`; `docs/observability.md`). A failure while checking an upload
-   is reported the same way and fails only that upload, never the pass.
+Each rendition the service stores for an upload counts for the upload's folder, such as `products` or
+`blog`, in the Redis hash `renditions:catalogue`.
 
-The pre-generated rendition is produced by the same `execute()` as a live
-request, so it is byte-identical to what the request would have produced and
-is served with the same headers. An upload is called done only when each of
-its renditions is seen in the store or was written to it: a write the store
-refused does not fail the encode that made it, it leaves the upload to the
-next pass.
+- A rendition made for `RENDITIONS_MIN_SOURCES` (3) sources of a folder belongs to that folder.
+- A folder keeps the `RENDITIONS_MAX_PER_SOURCE` (16) most shared.
+- A new storefront size or design is therefore learned from its first few uploads.
+- If Redis evicts the hash, traffic rebuilds it. Only the passes in between are lost.
+- Past 5000 entries, renditions that too few sources share are pruned.
+
+### One pass
+
+1. List the raster uploads. SVG files, profile photos and suspended stores are skipped.
+2. Check the store, one HEAD per rendition, until one is missing. At most 8 checks run at once.
+   Every rendition is checked, because a refused write or the bucket's expiry can remove any one.
+3. Take the uploads that lack a rendition, newest first.
+4. Render each missing rendition and write it to the store only. Memory and Redis stay for what
+   visitors ask for.
+
+- A pass ends after five minutes, and the next tick scans again.
+- The same pass backfills images that were uploaded before.
+- An upload seen to be complete is not checked again until a restart or a change in its folder's
+  renditions.
+- A check that the store cannot answer leaves the upload to the next pass: unknown is not missing.
+- A write the store refused also leaves the upload to the next pass.
+- When the store's breaker opens, the pass stops and logs an error.
+- A Redis lock per upload keeps two replicas off the same one.
+- It takes a processing slot only when no request holds or waits for one. A request is therefore
+  delayed by at most the encode already running.
+- The result is what a live request would produce, with the same headers.
+
+Keep the checks few. Many HEADs at once open many TLS connections, which a pod with a CPU limit cannot
+make in time, and the timeouts then open the breaker for live requests.
+
+### Failures
+
+An upload that cannot be rendered is left alone on that pod, so it is not retried every pass.
+
+| Failure | Retried after |
+|---|---|
+| The source is missing, too large or not an image, or the request cannot be built | 6 hours |
+| No whole answer, a 408, 429 or 5xx, an open breaker, a temporary file that cannot be written | 10 minutes |
+
+Each failure writes [one WARN line](observability.md#the-pre-generation-failure-line). A failure while
+checking an upload is reported the same way, and fails only that upload, never the pass.
 
 ## Overload
 
-Admission control still applies: a request that **needs an encode** beyond
-the queue is answered 503 with `Retry-After` (`ProcessingOverloadedError`).
-Pre-generation keeps that from being a visitor's request most of the time:
+A request that needs an encode beyond the admission queue gets 503 with `Retry-After`. A stored
+rendition never reaches admission, and pre-generation stores what each folder is shown at. What is left
+is the first request for a size or design that nothing has learned yet.
 
-- a stored rendition is served from memory, Redis or the store and never
-  reaches admission, whatever else is queued;
-- the renditions a folder is shown at are stored when its upload is, so a
-  visitor of a new page finds them;
-- what is left is a rendition nobody learned yet (a new size, a new
-  design), the first time.
-
-There is no "serve the nearest rendition or the original instead of a 503":
-the original can be several MB, an SVG original must not be served
-unsanitised, and an edge that caches a stand-in under the real URL would pin
-it for the TTL.
+The service never answers with a nearby rendition or with the original instead. The original can be
+large, an SVG must not be served unsanitised, and a CDN would keep the stand-in under the real URL.
 
 ## Configuration
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `RENDITION_STORE_ENDPOINT` | empty (off) | S3 API endpoint, `https://<ACCOUNT_ID>.eu.r2.cloudflarestorage.com` for an EU R2 bucket |
+| `RENDITION_STORE_ENDPOINT` | empty (off) | S3 API endpoint |
 | `RENDITION_STORE_BUCKET` | empty (off) | The bucket |
-| `RENDITION_STORE_ACCESS_KEY_ID`, `RENDITION_STORE_SECRET_ACCESS_KEY` | empty | An R2 token scoped to object read and write on the bucket |
-| `RENDITION_STORE_READ_TIMEOUT_MS` | 2000 | Deadline of a GET or HEAD; past it the read is a miss (see "The rendition store") |
-| `RENDITION_STORE_WRITE_TIMEOUT_MS` | 5000 | Deadline of a PUT, DELETE or LIST; past it the image is served uncached |
-| `RENDITION_SIZES_MIN_SOURCES` | 10 | Uploads a size must be rendered for before it is answered exactly |
-| `RENDITION_SIZES_WINDOW_DAYS` | 30 | Days an exact size stays exact without being asked for |
-| `RENDITION_SIZES_MAX_KNOWN` | 300 | Most learned sizes exact at once; the least recently asked leaves first |
-| `RENDITION_SIZES_CONTRACT` | `1200x630,1200x675,1200x900,1200x1200` | Sizes always answered exactly: the ones the storefront states as metadata |
-| `RENDITIONS_MEDIA_DIRECTORY` | empty (off) | Root of the tenants' uploads: `{dir}/{tenant}/uploads/` |
-| `RENDITIONS_CRON` | `*/10 * * * *` | How often the pass runs (a six-field cron with seconds works) |
-| `RENDITIONS_MIN_SOURCES` | 3 | Sources of a folder that must share a rendition before it is pre-generated |
+| `RENDITION_STORE_ACCESS_KEY_ID`, `RENDITION_STORE_SECRET_ACCESS_KEY` | empty | The token |
+| `RENDITION_STORE_READ_TIMEOUT_MS` | 2000 | Deadline of a GET or HEAD |
+| `RENDITION_STORE_WRITE_TIMEOUT_MS` | 5000 | Deadline of a PUT, DELETE or LIST |
+| `RENDITION_SIZES_CONTRACT` | `1200x630,1200x675,1200x900,1200x1200` | Sizes always served exactly |
+| `RENDITION_SIZES_MIN_SOURCES` | 10 | Renderings before a size is learned |
+| `RENDITION_SIZES_WINDOW_DAYS` | 30 | Days a learned size lasts without a request |
+| `RENDITION_SIZES_MAX_KNOWN` | 300 | Most learned sizes at once |
+| `RENDITIONS_MEDIA_DIRECTORY` | empty (off) | Root of the tenants' uploads |
+| `RENDITIONS_CRON` | `*/10 * * * *` | When a pass runs. Six fields, with seconds, also work |
+| `RENDITIONS_MIN_SOURCES` | 3 | Sources that must share a rendition before it is pre-generated |
 | `RENDITIONS_MAX_PER_SOURCE` | 16 | Renditions pre-generated per upload |
-
-Pre-generation needs the store; with the store off it stays off too.
 
 ## Watching it
 
 | Signal | Meaning |
 |---|---|
-| `mediastream_rendition_store_operations_total{operation,result}` | Every store call: `hit`, `miss`, `ok`, `error` (a failure or a timeout), `skipped` (the breaker was open). A run of `error` then `skipped` is a store outage |
-| `mediastream_rendition_backlog_sources` | Uploads still missing renditions after the last pass; it should reach 0 and stay there |
-| `mediastream_rendition_pregeneration_total{result}` | `generated`, `present` (already stored), `yielded` (a request had the slot), `failed` |
-| `mediastream_processing_rejected_total{reason}` | Requests shed by admission; background yields are not in it |
-| `log.cache` on the image request log | `memory`, `redis`, `store` or `miss`; `miss` should be rare on a page whose uploads are old enough |
+| `mediastream_rendition_store_operations_total{operation,result}` | `hit`, `miss`, `ok`, `error` or `skipped` (breaker open). `error` then `skipped` is a store outage |
+| `mediastream_rendition_backlog_sources` | Uploads missing renditions at the start of the last pass. It should fall to 0 |
+| `mediastream_rendition_pregeneration_total{result}` | `generated`, `present`, `yielded` (a request had the slot) or `failed` |
+| `mediastream_processing_rejected_total{reason}` | Requests refused by admission. Background yields are not counted |
+| `log.cache` on the [request line](observability.md#the-request-line) | `memory`, `redis`, `store` or `miss`. Misses should be rare for uploads older than a pass |
 
-Verifying a rollout: upload an image to a folder with history, wait one
-cycle, request one of the folder's renditions. It must be `store` (or
-`memory`), not `miss`; restart a pod and ask again: still `store`.
+To verify a rollout:
+
+1. Upload an image to a folder that already has uploads.
+2. Wait one pass, then request one of the folder's renditions. The log must say `store` or `memory`.
+3. Restart a pod and ask again. It must not say `miss`.
+
+## Source files
+
+| File | What it does |
+|---|---|
+| `src/MediaStream/common/constants/rendition-presets.constant.ts` | The width ladder, the width cap, the quality ladder |
+| `src/MediaStream/common/utils/rendition.util.ts` | `toRendition` |
+| `src/MediaStream/Cache/services/rendition-size.service.ts` | Contract and learned sizes |
+| `src/MediaStream/API/controllers/media-stream-image.controller.ts` | Applies the preset in `buildResizeOptions` |
+| `src/MediaStream/Cache/services/rendition-store.service.ts` | The store, its deadlines and breaker |
+| `src/MediaStream/Cache/services/rendition-catalogue.service.ts` | The catalogue per folder |
+| `src/MediaStream/Renditions/services/rendition-generator.service.ts` | The pre-generation pass |
+| `src/MediaStream/Renditions/services/rendition-source-scanner.service.ts` | Lists the uploads |
+| `src/MediaStream/Processing/services/processing-admission.service.ts` | `runAsBackground` |

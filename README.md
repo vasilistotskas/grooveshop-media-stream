@@ -15,27 +15,23 @@ behind basic auth).
 
 ## Features
 
-- Resize, crop and convert on the fly: every option (width, height, fit, position, background,
-  trim threshold, quality, output format) is a path segment, so each URL is one cacheable variant.
-  Output formats: AVIF, WebP, JPEG, PNG, GIF, TIFF; SVG is never encoded, so an SVG output
-  request is answered with PNG bytes. An SVG source is sanitised first: requested without a width
-  or height it is served as SVG, with one it is rasterised to the requested format.
-- Tenant-scoped media (`media/<tenantSchema>/uploads/...`) and shared static images. Images of a
-  suspended store are refused with a 503.
-- Layered cache: memory, then Redis, then a rendition store every replica shares (an
-  S3-compatible bucket, Cloudflare R2 in production), with per-tenant keys.
-- Bounded renditions: a request is mapped to a preset before it is cached, the sizes the
-  storefront asks for are learned and answered exactly, and a cron renders every upload's
-  renditions ahead of traffic ([`docs/renditions.md`](docs/renditions.md)).
-- Per-tenant cache flush across every replica (`POST /admin/cache/flush-tenant`, broadcast over
-  Redis pub/sub), which Django calls when a store is suspended, reactivated or deleted.
-- Input hardening: request validation, a host allowlist for upstream fetches (static list plus
-  Django's tenant-domain feed), source-format sniffing with per-format size limits, SVG
-  sanitisation, no upstream redirects.
-- Back-pressure: admission control on Sharp pipelines (503 with `Retry-After` when overloaded),
-  adaptive rate limiting, a Redis-persisted circuit breaker on upstream fetches, graceful shutdown.
-- Observability: one structured JSON log line per image request, Prometheus metrics at `/metrics`
-  (bearer token), and liveness, readiness and dependency health endpoints.
+- Resize, crop and convert on the fly. Every option is a path segment, so each URL is one cacheable
+  variant.
+- Output formats are AVIF, WebP, JPEG, PNG, GIF and TIFF. A request for SVG output gets PNG bytes.
+- An SVG source is sanitised and then rasterised.
+- Tenant media, shared static images and YouTube video posters. Images of a suspended store are refused
+  with a 503.
+- Layered cache: memory, then Redis, then a rendition store that every replica shares (an
+  S3-compatible bucket, Cloudflare R2 in production).
+- Bounded renditions: a request is mapped to a preset, the storefront's sizes are learned and answered
+  exactly, and a cron makes uploads' usual renditions ahead of traffic.
+- Per-store cache flush across every replica, which Django calls when a store is suspended,
+  reactivated or destroyed.
+- Input hardening: request validation, a host allowlist, format detection with size limits, SVG
+  sanitisation and no upstream redirects.
+- Back-pressure: admission control, rate limiting, a circuit breaker on upstream fetches and graceful
+  shutdown.
+- Observability: one JSON log line per image request, Prometheus metrics and health endpoints.
 
 ## Tech stack
 
@@ -60,11 +56,13 @@ pnpm run dev            # http://127.0.0.1:3003
 `.env.example` lists every setting with its default; it mirrors the config schema in
 `src/MediaStream/common/utils/config-schema.util.ts`, which is the single source of truth.
 
-A request has this shape (every segment is mandatory):
+A request has one of these shapes, and every segment is mandatory
+([what each accepts](docs/processing-pipeline.md#image-urls)):
 
 ```text
 GET /media_stream-image/media/<tenantSchema>/uploads/<path>/<width>/<height>/<fit>/<position>/<background>/<trimThreshold>/<quality>.<format>
 GET /media_stream-image/static/images/<image>/<width>/<height>/<fit>/<position>/<background>/<trimThreshold>/<quality>.<format>
+GET /media_stream-image/youtube/<videoId>/<width>/<height>/<fit>/<position>/<background>/<trimThreshold>/<quality>.<format>
 ```
 
 To run the published image with a local Redis instead:
@@ -110,8 +108,8 @@ src/MediaStream/
 └── common/       # Shared errors, utilities, constants
 ```
 
-Tests live in `src/test/`, mirroring this tree. [`AGENTS.md`](AGENTS.md) describes the request
-flow, the cache and the conventions in detail.
+Tests live in `src/test/`, mirroring this tree. [`AGENTS.md`](AGENTS.md) holds the coding rules and
+says which page to read before a change.
 
 ## Deployment and release
 
@@ -124,12 +122,18 @@ GitHub Container Registry. The cluster runs the version pinned in the GitOps rep
 ## Documentation
 
 - [`docs/`](docs/), published on the docs site:
-  [`caching.md`](docs/caching.md) (the memory and Redis tiers, the per-tenant flush),
-  [`processing-pipeline.md`](docs/processing-pipeline.md) (from request to processed image),
-  [`observability.md`](docs/observability.md) (request logs and metrics),
-  [`renditions.md`](docs/renditions.md) (presets, the rendition store, pre-generation),
-  [`image-limits.md`](docs/image-limits.md) (source limits and the contract the API reads) and
-  [`whats-new.md`](docs/whats-new.md) (the release notes store staff read in the admin).
+
+| Page | What it covers |
+|---|---|
+| [`processing-pipeline.md`](docs/processing-pipeline.md) | Image URLs and the path from request to processed image |
+| [`caching.md`](docs/caching.md) | The cache tiers, lifetimes, profile photos and the per-store flush |
+| [`renditions.md`](docs/renditions.md) | Presets, the rendition store and pre-generation |
+| [`image-limits.md`](docs/image-limits.md) | Source limits and the contract the API reads |
+| [`observability.md`](docs/observability.md) | Request logs and metrics |
+| [`operations.md`](docs/operations.md) | Endpoint access, health, rate limits, upstream fetches and shutdown |
+| [`whats-new.md`](docs/whats-new.md) | The release notes store staff read in the admin |
+
+
 - [Media stream developer docs](https://docs.grooveshop.space/dev/media/) (behind basic auth).
 - [docs.grooveshop.space](https://docs.grooveshop.space): the platform documentation site.
 
