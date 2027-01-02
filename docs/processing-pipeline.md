@@ -27,7 +27,7 @@ are `{width}/{height}/{fit}/{position}/{background}/{trimThreshold}/{quality}.{f
 | `width`, `height` | 0 to 8192, where 0 leaves the axis unset. Together at most 7680 x 4320 pixels |
 | `fit` | `contain`, `cover`, `fill`, `inside`, `outside` |
 | `position` | `center`, `centre`, a side, a compass point, `entropy` or `attention` |
-| `background` | `transparent` or a `#` hex colour. Anything else becomes white |
+| `background` | `transparent`, or a hex colour with `#` written as `%23`, such as `%23ffffff`. Anything else becomes white |
 | `trimThreshold` | 0 to 100, where 0 means no trim |
 | `quality` | 1 to 100 |
 | `format` | `webp`, `jpeg`, `png`, `gif`, `tiff`, `avif`, `svg` |

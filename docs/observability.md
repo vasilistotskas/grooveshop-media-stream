@@ -85,8 +85,8 @@ the cause is known.
 | An error sent to the client | WARN for 4xx and capacity or suspension 503s, else ERROR | the exception filter |
 | Any response with status 500 or above, expected 503s included | ERROR | `TimingMiddleware` (`FAILED REQUEST`) |
 
-A missing source, or one refused for its size or format, writes no ERROR line, so a broken link or an
-oversized upload pages no one. An SVG that the sanitiser fails on does write one.
+A missing source, or one refused for its file size or format, writes no ERROR line, so a broken link or
+an oversized file pages no one. An SVG that the sanitiser fails on does write one.
 
 ## The pre-decode line
 

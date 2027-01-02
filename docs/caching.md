@@ -70,7 +70,7 @@ that is not set. `ImageStreamService` limits what a cache may keep of it (`fallb
 | Cause | `Cache-Control` |
 |---|---|
 | The source is missing: an upstream 4xx other than 408 and 429, also from the negative cache | `public` for `CACHE_IMAGE_NEGATIVE_TTL` |
-| The source is too large or not a supported format | the same |
+| The source file is too large or not a supported format | the same |
 | Anything else: a network fault, a timeout, a 408, 429 or 5xx, an open breaker, an SVG the sanitiser gave up on, a processing error | `no-store`, so a passing failure never hides a healthy image |
 
 Two failures get no default image. A capacity refusal is a 503, and a default image that cannot be
@@ -91,6 +91,8 @@ A profile photo that its owner removes has to disappear, copies included. Files 
 - A photo in use is therefore made again about once an hour for each size.
 - Only memory and Redis hold them. The rendition store is not read or written, and pre-generation skips
   the folder.
+- The bucket can still hold photos that an earlier release of this service stored there. Nothing reads
+  them, and the bucket's expiry or a tenant flush removes them.
 - A browser and Cloudflare may keep a photo for an hour at most (`PROFILE_PHOTO_CACHE_SECONDS`), on a
   200 and a 304, with no stale time.
 - The `s-maxage` directive stops Cloudflare serving an expired copy while this service is down.
@@ -166,6 +168,8 @@ clears, and a request records it when it starts (`ctx.flushEpoch`).
 the rendition records too. It takes `--redis-only` and `--files-only`, and reads `REDIS_*` and
 `CACHE_FILE_DIRECTORY` or the matching flags. The rendition store is cleared only per tenant, by the
 flush above.
+
+The command does not reach the memory tier of a running pod. Restart the pods to empty it.
 
 Inside the service, `RedisCacheService.clear()` deletes `image:*` with `SCAN` and never uses
 `FLUSHDB`, because the database holds more than images.

@@ -25,8 +25,12 @@ Every source that Sharp reads is also held to its `limitInputPixels` (`SHARP_INP
 
 The 7680 x 4320 pixel budget is not a source limit: it bounds the requested output size.
 
-A refused source is answered with the [default image](caching.md#the-default-image), and its request is
-logged as `rejected`.
+A source with an unsupported format, or a file over its size limit, is answered with the
+[default image](caching.md#the-default-image). Its request is logged as `rejected`.
+
+A source over the pixel limit gets the default image too, but it is logged differently. The request
+says `fallback` with the error `InternalServerErrorException`, and an ERROR line carries Sharp's
+message.
 
 ## The format comes from the bytes
 

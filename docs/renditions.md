@@ -225,7 +225,8 @@ large, an SVG must not be served unsanitised, and a CDN would keep the stand-in 
 To verify a rollout:
 
 1. Upload an image to a folder that already has uploads.
-2. Wait one pass, then request one of the folder's renditions. The log must say `store` or `memory`.
+2. Wait one pass, then request one of the folder's renditions for the new image. `log.cache` must say
+   `store`. If it says `memory` or `redis`, that rendition was already requested, so try another.
 3. Restart a pod and ask again. It must not say `miss`.
 
 ## Source files

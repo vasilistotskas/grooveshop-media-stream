@@ -26,7 +26,8 @@ client.
 
 - The cluster's ingress routes only `/media_stream-image`.
 - Both secrets are compared in constant time, and an empty one refuses every caller.
-- The metrics token is not `INTERNAL_ADMIN_SECRET`, so the scraper cannot flush or reset anything.
+- Give `METRICS_BEARER_TOKEN` and `INTERNAL_ADMIN_SECRET` different values, so that the scraper cannot
+  flush or reset anything. Nothing checks that they differ.
 - In the cluster, `vmagent` scrapes `/metrics` through a `VMPodScrape` in `grooveshop-infrastructure`.
 
 ## Health checks
