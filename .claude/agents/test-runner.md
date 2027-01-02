@@ -27,6 +27,7 @@ Run targeted tests for modified modules in the grooveshop-media-stream microserv
 | `src/MediaStream/Validation/` | `src/test/Validation/` | `pnpm exec vitest run src/test/Validation/` |
 | `src/MediaStream/common/` | `src/test/common/` | `pnpm exec vitest run src/test/common/` |
 | `src/MediaStream/media-stream.module.ts` (module wiring, middleware order) | `src/test/Module/` + `src/test/media-stream.module.spec.ts` | `pnpm exec vitest run src/test/Module/ src/test/media-stream.module.spec.ts` |
+| `src/main.ts` | `src/test/main.spec.ts` | `pnpm exec vitest run src/test/main.spec.ts` |
 | Cross-module changes | All tests | `pnpm run test` |
 
 ## Process

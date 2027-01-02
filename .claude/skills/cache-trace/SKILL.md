@@ -30,12 +30,13 @@ Files under `uploads/users/` are never in the rendition store, and a copy older 
 ## Negative Caching
 
 - Where: `ResourceFetcher` (`Cache/operations/resource-fetcher.service.ts`), stored under `negative:{resourceId}` in the tenant's `image:` namespace.
-- TTL: `cache.image.negativeCacheTtl` (`CACHE_IMAGE_NEGATIVE_TTL`, default 300 s) for failed upstream fetches.
+- Written for an upstream answer of 400 or above. A network fault or a body timeout is not recorded.
+- TTL: `cache.image.negativeCacheTtl` (`CACHE_IMAGE_NEGATIVE_TTL`, default 300 s).
 - Purpose: prevents repeated failed HTTP requests from hammering the backend.
 
 ## Pre-generation
 
-`RenditionGeneratorService` (`Renditions/services/`) renders the renditions of every upload ahead of time (`docs/renditions.md`). What it renders is the catalogue in `rendition-catalogue.service.ts`: a Redis hash (`renditions:catalogue`) counting, per upload folder, the sources each rendition was made for. Redis evicts, so an empty catalogue after an eviction is expected; it is learned again from traffic.
+`RenditionGeneratorService` (`Renditions/services/`) renders the renditions of raster uploads ahead of time, profile photos excepted (`docs/renditions.md`). What it renders is the catalogue in `rendition-catalogue.service.ts`: a Redis hash (`renditions:catalogue`) counting, per upload folder, the sources each rendition was made for. Redis evicts, so an empty catalogue after an eviction is expected; it is learned again from traffic.
 
 ## Common Debug Questions
 
