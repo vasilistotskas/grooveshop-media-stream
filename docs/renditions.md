@@ -179,8 +179,8 @@ An upload that cannot be rendered is left alone on that pod, so it is not retrie
 
 | Failure | Retried after |
 |---|---|
-| The source is missing, too large or not an image, or the request cannot be built | 6 hours |
 | No whole answer, a 408, 429 or 5xx, an open breaker, a temporary file that cannot be written | 10 minutes |
+| Any other, such as a source that is missing, too large or not an image, or a processing timeout | 6 hours |
 
 Each failure writes [one WARN line](observability.md#the-pre-generation-failure-line). A failure while
 checking an upload is reported the same way, and fails only that upload, never the pass.

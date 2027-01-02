@@ -23,7 +23,8 @@ A request looks in the tiers in this order, and the first hit wins.
 - `CacheImageResourceOperation` reads the store after both layers miss, and writes it after processing.
 - A Redis hit is copied into memory, for no longer than Redis keeps it.
 - A store hit is copied into memory and Redis.
-- No copy or store write holds up the response.
+- The two copies above and the store write do not hold up the response. On a miss, the response does
+  wait for the memory and Redis write.
 - Keys are `image:{tenantSchema}:{id}`, and store objects are `{tenantSchema}/{id}`. Shared images use
   the schema `public`.
 - Redis and the store hold an image in one binary envelope: a `0x00` byte, the metadata length, the
@@ -63,7 +64,8 @@ Profile photos have [their own rules](#profile-photos).
 ## The default image
 
 A request whose image cannot be produced is answered 200 with `public/default.png`, under the image's
-own URL. `ImageStreamService` therefore limits what a cache may keep of it (`fallbackCachingOf`).
+own URL. It is resized and encoded like the requested image, with 800 or 600 px for a width or a height
+that is not set. `ImageStreamService` limits what a cache may keep of it (`fallbackCachingOf`).
 
 | Cause | `Cache-Control` |
 |---|---|
@@ -102,8 +104,9 @@ It deletes the original, waits longer than a copy can live (`PURGE_DELAY`), then
 No call to this service is needed. The two services' clocks must agree well within that wait's margin.
 
 - To make the lifetime longer, change Django first, and this service once that is in production.
-- Before you roll this service back to a release without `profile-photo.util.ts`, roll Django back and
-  let that rollout finish. Such a release keeps photos like any other image.
+- A release of this service without `profile-photo.util.ts` keeps photos like any other image. Before
+  you roll back to one, roll Django back to a release without `PURGE_DELAY`, and let that rollout
+  finish. Such a Django release flushes the whole store when a photo is removed.
 
 ## Flushing one store
 
@@ -149,8 +152,8 @@ clears, and a request records it when it starts (`ctx.flushEpoch`).
 - Every write of an image is fenced: the memory and Redis write, the store write and both backfills.
   A write is skipped when the counter has moved, and removes itself when it moves during the write.
 - A running request still answers with its own result.
-- A late removal can also take a newer copy of the same id. That costs one extra miss and never serves
-  stale data.
+- That removal can also take a newer copy that a later request cached under the same id. This costs one
+  extra miss and never serves stale data.
 - The deduplicator key holds the counter (`{epoch}:{id}`), so a request that starts after a flush never
   joins work that began before it.
 - Each request names its own temporary file (`{id}.{token}.rst`), because two can now run for one id.
@@ -170,6 +173,8 @@ Inside the service, `RedisCacheService.clear()` deletes `image:*` with `SCAN` an
 ## Metrics
 
 - `mediastream_cache_operations_total{operation,cache_type,status}` covers memory and Redis.
-  `MultiLayerCacheManager` records it, one sample for each layer it probes, and the memory tier adds
-  its expiries.
+- A hit is one sample, with the tier that answered as `cache_type`. A miss in both is one sample with
+  `cache_type="multi-layer"`, so a hit ratio needs both kinds.
+- Writes and deletes are counted as `multi-layer`, and a failed read or write carries the tier's name.
+  A flush adds a `clear` for each tier, and the memory tier adds its expiries.
 - `mediastream_rendition_store_operations_total{operation,result}` covers the store.

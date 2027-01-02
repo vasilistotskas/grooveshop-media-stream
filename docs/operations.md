@@ -21,8 +21,8 @@ client.
 | `GET /health/ready` | anyone | Sharp only. 503 while shutting down |
 | `GET /health/live` | anyone | The V8 heap against its limit |
 | `GET /health/dependencies` | internal IPs | Redis, upstream HTTP, cache, tenant feed |
-| `GET /health/circuit-breaker` | anyone | Whether the breaker is open |
-| `POST /health/circuit-breaker/reset` | `x-internal-secret` | Closes the breaker |
+| `GET /health/circuit-breaker` | anyone | Whether the breaker of the answering pod is open |
+| `POST /health/circuit-breaker/reset` | `x-internal-secret` | Closes the breaker of the answering pod |
 
 - The cluster's ingress routes only `/media_stream-image`.
 - Both secrets are compared in constant time, and an empty one refuses every caller.
@@ -68,7 +68,8 @@ Behaviour to know:
 - The limit shrinks, to half at most, when the heap passes 85% of its limit.
 - The counter is a Redis Lua script. Without Redis each pod counts in memory.
 - A fault in the limiter lets the request through.
-- `RATE_LIMIT_ENABLED=false` is the only switch. Development mode does not skip the limit.
+- `RATE_LIMIT_ENABLED=false` is the only switch that turns the limiter off. Development mode does not
+  skip the limit.
 - The client's address is `req.ip`, with two trusted proxy hops (`TRUSTED_PROXY_HOPS`). Never read
   `X-Forwarded-For` yourself.
 
@@ -93,8 +94,9 @@ How a fetch behaves (`HTTP/services/http-client.service.ts`):
 
 - Redirects are never followed, because one could lead to a host outside the list.
 - `HTTP_TIMEOUT` bounds the wait for an answer, and `HTTP_BODY_TIMEOUT` the whole body.
-- Network faults and the statuses 408, 429, 500, 502, 503 and 504 are retried with a growing delay,
-  `HTTP_MAX_RETRIES` times.
+- The errors `ECONNRESET`, `ETIMEDOUT`, `ECONNREFUSED` and `ENOTFOUND`, and the statuses 408, 429,
+  500, 502, 503 and 504, are retried with a growing delay, `HTTP_MAX_RETRIES` times.
+- A fetch that passes `HTTP_TIMEOUT` is not retried.
 - Only network faults, broken bodies and 5xx count against the circuit breaker. A 404 is an answer, not
   an outage.
 - The breaker trips when `HTTP_CIRCUIT_BREAKER_FAILURE_THRESHOLD` percent of the requests in
@@ -103,20 +105,26 @@ How a fetch behaves (`HTTP/services/http-client.service.ts`):
 - After `HTTP_CIRCUIT_BREAKER_RESET_TIMEOUT` it lets one trial request through.
 - A streamed download is judged when its body ends. A refused source, or a file that cannot be written,
   counts neither way.
-- It is one breaker for all tenants, and its state is kept in Redis across restarts.
+- Each pod has one breaker for all tenants. It saves its state to Redis, and a starting pod restores a
+  recent one.
 
 ## Input checks and CORS
 
 - `SecurityCheckerService` refuses parameters that look like script or SQL injection, path traversal,
   command injection, XXE or NoSQL operators. It checks the value as sent, decoded once and decoded twice.
-- It also refuses high-entropy strings, except image file names, and values longer than
-  `VALIDATION_MAX_STRING_LENGTH`.
+- It also refuses malformed percent-encoding, values longer than `VALIDATION_MAX_STRING_LENGTH`, and
+  high-entropy strings other than image file names.
 - CORS allows the origins in `CORS_ORIGIN` and any active tenant's domain.
 
 ## Errors
 
-Every error, except the 503 during shutdown, is the same JSON body: `name`, `message`, `status`, `code`, `timestamp`, `path`, `method`
-and `correlationId`. Internal context, such as the upstream URL, goes to the log only.
+An error is answered with one JSON body: `name`, `message`, `status`, `code`, `timestamp`, `path`,
+`method` and `correlationId`. Internal context, such as the upstream URL, goes to the log only.
+
+Two kinds of 503 have their own body:
+
+- a request that arrives during shutdown;
+- the health report of `/health`, `/health/detailed`, `/health/dependencies` or `/health/ready`.
 
 ## Starting and stopping
 
@@ -134,3 +142,19 @@ After `SHUTDOWN_FORCE_TIMEOUT` (60 s) the process exits with code 1.
 Middleware runs in this order: shutdown check, correlation ID, timing headers, metrics, and for images
 the request log. The correlation middleware sets `x-correlation-id` once, and no service sets it again.
 The timing headers are `x-request-start`, `x-request-end` and `x-response-time`.
+
+## Source files
+
+| File | What it does |
+|---|---|
+| `src/MediaStream/Health/controllers/health.controller.ts` | The health endpoints and the breaker reset |
+| `src/MediaStream/RateLimit/guards/adaptive-rate-limit.guard.ts` | Rate limit, its buckets and bypasses |
+| `src/MediaStream/HTTP/services/http-client.service.ts` | Upstream fetches and retries |
+| `src/MediaStream/HTTP/utils/circuit-breaker.ts` | The circuit breaker |
+| `src/MediaStream/Validation/services/tenant-domains.service.ts` | Django's tenant feed |
+| `src/MediaStream/Validation/services/resource-validation.service.ts` | The host allowlist |
+| `src/MediaStream/Validation/services/security-checker.service.ts` | Input checks |
+| `src/MediaStream/common/filters/media-stream-exception.filter.ts` | The error body |
+| `src/MediaStream/common/utils/graceful-shutdown.util.ts` | Shutdown |
+| `src/MediaStream/media-stream.module.ts` | Middleware order |
+| `src/main.ts` | Start-up, security headers, CORS |

@@ -38,6 +38,8 @@ are `{width}/{height}/{fit}/{position}/{background}/{trimThreshold}/{quality}.{f
 2. `RequestValidatorService` checks every parameter. Anything wrong is a 400, so the steps after it
    can assume clean input.
 3. A suspended store is refused with a 503 and `Cache-Control: no-store`, before any cache is read.
+   It is a 503 because the store exists and the condition is temporary, so crawlers keep its images
+   indexed. Static images and YouTube posters have no store in their URL and are never refused.
 4. `UrlBuilderService` builds the upstream URL. A host outside the
    [allowlist](operations.md#upstream-fetches) is a 400.
 5. The size, position and quality are mapped to a [preset](renditions.md#presets), and that request is
@@ -100,9 +102,9 @@ resize, sharpen, encode.
 | PNG | palette below quality 95 |
 | GIF, TIFF | quality is ignored |
 
-`PROCESSING_AVIF_MAX_QUALITY` (default 55) caps the AVIF quality. 55 is the highest quality that keeps a
-margin above a SSIMULACRA2 score of 72 against a lossless resize, and photos are much smaller than at
-60. Check a new value the same way.
+`PROCESSING_AVIF_MAX_QUALITY` (default 55) caps the AVIF quality. The bar is a SSIMULACRA2 score of 72
+against a lossless resize. At 55 the worst test image scores about 3 points above it. At 50 it barely
+passes, and at 60 the files are larger than they need to be. Check a new value the same way.
 
 The constants are in `common/constants/image-encoding.constant.ts`. Bump `PROCESSING_VERSION` there with
 any change to the produced bytes, or the old output stays cached. The AVIF cap needs no bump, because
@@ -112,7 +114,8 @@ the capped value is part of the hashed request.
 
 - `DOMPurify` sanitises the file in a worker thread with a 128 MB heap cap and the pipeline's
   deadline. Scripts, event handlers, links and embedded images are removed.
-- If the sanitiser fails, the default image is served. An unsanitised SVG is never used.
+- If the sanitiser passes its deadline, the request gets 503. If it fails in another way, the default
+  image is served. An unsanitised SVG is never used.
 - The sanitised SVG is then rasterised like any source. A 0 x 0 request maps to the 2048 px preset, so
   the route never answers with SVG markup.
 
@@ -123,3 +126,21 @@ the capped value is part of the hashed request.
 - The production image preloads `jemalloc` and sets `MALLOC_ARENA_MAX=2`, because libvips fragments
   glibc's allocator.
 - The Node heap is capped at 512 MB, because image bytes live outside it.
+
+## Source files
+
+All paths are under `src/MediaStream/`.
+
+| File | What it does |
+|---|---|
+| `API/config/image-sources.config.ts` | The routes and their upstream URLs |
+| `API/controllers/media-stream-image.controller.ts` | Route matching, suspension check, preset |
+| `API/services/request-validator.service.ts` | Parameter checks |
+| `API/services/image-stream.service.ts` | Cache lookup, 304, shared runs, the default image |
+| `Cache/operations/cache-image-resource.operation.ts` | The work of a miss |
+| `Cache/operations/resource-fetcher.service.ts` | Download and source limits |
+| `Cache/operations/image-format-processor.service.ts` | SVG or raster |
+| `Cache/utils/svg-sanitizer.util.ts` | The SVG sanitiser |
+| `Processing/jobs/webp-image-manipulation.job.ts` | The Sharp pipeline |
+| `Processing/services/processing-admission.service.ts` | Admission control |
+| `Processing/services/sharp-config.service.ts` | libvips settings |
