@@ -40,7 +40,7 @@ Review code changes for performance regressions in the image-processing hot path
 
 ## Review Process
 
-1. Read changed files completely; diff against `git show HEAD` to see deltas.
+1. Read changed files completely. You cannot run `git`, so take the deltas from the diff or file list you were given.
 2. For each change in `Processing/`, `Cache/`, `API/services/image-stream.service.ts`, or Sharp call sites, apply the focus areas above.
 3. Cross-check that any new `sharp()` call on a fetched source passes `limitInputPixels: SHARP_INPUT_PIXEL_LIMIT`.
 4. Flag only HIGH-CONFIDENCE regressions with file:line. Estimate impact (per-request latency or memory ceiling).

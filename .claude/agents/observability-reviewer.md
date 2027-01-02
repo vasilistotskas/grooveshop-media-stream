@@ -16,7 +16,7 @@ Audit new code for compliance with the project's correlation, logging, and metri
 
 ### 1. Correlated Logging
 - New services/controllers MUST use `CorrelatedLogger` (`src/MediaStream/Correlation/utils/logger.util.ts`), NOT `console.*` or a plain `Logger` from `@nestjs/common` for request-scoped log lines.
-- Static API: `CorrelatedLogger.log/warn/debug(message, context?)`, `CorrelatedLogger.error(message, trace?, context?)` and `CorrelatedLogger.event(level, message, fields, context?)` for structured events. The first three prefix the correlation ID automatically from `requestContextStorage`; `event` does not, because it may run after the request's async context has ended, so its caller names the correlation ID among `fields`.
+- Static API: `CorrelatedLogger.log/warn/debug(message, context?)`, `CorrelatedLogger.error(message, trace?, context?)` and `CorrelatedLogger.event(level, message, fields, context?)` for structured events. `log`, `warn`, `debug` and `error` prefix the correlation ID automatically from `requestContextStorage`; `event` does not, because it may run after the request's async context has ended, so its caller names the correlation ID among `fields`.
 - Flag any `new Logger(...)` in code that runs inside a request handler.
 
 ### 2. AsyncLocalStorage Context
